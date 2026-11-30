@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zhihu_cli.client import ZhihuClient
+import zhihu_series_reader as series_reader
 from zhihu_article_diagrams import diagram_source, image_html, diagram_images
 from zhihu_outline_overflow import overflow_spaces
 
@@ -19,6 +20,58 @@ spec.loader.exec_module(adapter)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_remote_series_sends_only_the_read_query_and_requires_a_bound_reply(self):
+        worker = {"host": "mac-example", "python": "/venv/bin/python", "script": "/src/zhihu-client.py",
+                  "tabReader": "/reader path/tab.applescript"}
+        stats = {"publishedCount": 3, "maxOrdinal": 7}
+        def answer(cmd, *, input, **kwargs):
+            query = json.loads(input)
+            self.assertEqual(set(query), {"authorHash", "columnId", "readerVersion"})
+            self.assertEqual(query["authorHash"], series_reader.sha256(b"fixture-author"))
+            self.assertEqual(query["columnId"], "fixture-column")
+            self.assertIn("StrictHostKeyChecking=yes", cmd)
+            self.assertIn("--native-series", cmd[-1])
+            return MagicMock(stdout=json.dumps({"ok": True, "data": {
+                "requestHash": series_reader.sha256(input), "stats": stats}}).encode())
+        with patch.object(series_reader.subprocess, "run", side_effect=answer):
+            self.assertEqual(series_reader.remote_series(worker, "fixture-author", "fixture-column"), stats)
+        with patch.object(series_reader.subprocess, "run", return_value=MagicMock(stdout=json.dumps({
+                "ok": True, "data": {"requestHash": "0" * 64, "stats": stats}}).encode())):
+            self.assertIsNone(series_reader.remote_series(worker, "fixture-author", "fixture-column"))
+
+    def test_mac_series_checks_its_own_identity_before_reading_the_column(self):
+        raw = json.dumps({"columnId": "col", "authorHash": series_reader.sha256(b"owner"),
+                          "readerVersion": series_reader.reader_version()}).encode()
+        stock = MagicMock(return_value={"publishedCount": 0, "maxOrdinal": 0})
+        with patch.object(series_reader.sys, "platform", "darwin"), patch.object(series_reader, "MacColumnReader") as make:
+            client = make.return_value
+            client._get.return_value = {"id": "different"}
+            with self.assertRaisesRegex(ValueError, "series_account_changed"):
+                series_reader.read_native_series(raw, "/reader", stock)
+            stock.assert_not_called()
+            client._get.return_value = {"id": "owner"}
+            self.assertEqual(series_reader.read_native_series(raw, "/reader", stock)["stats"], stock.return_value)
+            stock.assert_called_once_with(client, "col")
+
+    def test_series_fallback_uses_the_verified_local_publisher(self):
+        request = {"action": "series", "snapshotPath": "fixture-only", "expectedAccountId": "owner",
+                   "columnId": "col", "seriesWorker": {"host": "remote"}}
+        with patch.object(adapter, "load_client") as load, patch.object(adapter, "remote_series", return_value=None) as remote:
+            client = load.return_value.__enter__.return_value
+            client.get_self_info.return_value = {"id": "other", "url_token": "slug"}
+            with self.assertRaisesRegex(ValueError, "zhihu_account_changed"):
+                adapter.main(request)
+            remote.assert_not_called()
+            client.get_self_info.return_value = {"id": "owner", "url_token": "slug"}
+            client._get.return_value = {"id": "col", "can_manage": False}
+            with self.assertRaisesRegex(ValueError, "column_not_manageable"):
+                adapter.main(request)
+            remote.assert_not_called()
+            client._get.return_value = {"id": "col", "can_manage": True, "articles_count": 0}
+            self.assertEqual(adapter.main(request), {"publishedCount": 0, "maxOrdinal": 0,
+                                                     "readExecution": {"mode": "local-fallback"}})
+            remote.assert_called_once()
+
     def test_emoji_sequences_stay_literal_and_round_trip_with_native_layout(self):
         source = "标记 😂，组合 👩🏽‍💻，变体 ❤️，国旗 🇨🇳"
         nodes = [{"text": "标题", "depth": 0}, {"text": source, "depth": 1, "richText": [{"text": source}]}]

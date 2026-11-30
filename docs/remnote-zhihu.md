@@ -1,5 +1,7 @@
 # RemNote 知乎文章定时发布
 
+固定专栏可用 `seriesWorker` 把专栏分页和篇号计算交给 Mac。配置项包括已固定主机密钥的 SSH 别名 `host`、Mac 上的发布客户端解释器 `python`、相同版本的 `zhihu-client.py` 绝对路径 `script`，以及渐进阅读项目已部署的 `zhihu-chrome-tab.applescript` 绝对路径 `tabReader`。两端分别通过知乎核对当前账号和专栏管理权限。Mac 使用本机已登录的 Chrome，读回全部文章并校验数量和唯一 ID。Windows 只发送专栏标识、作者 ID 的摘要和程序版本摘要。原入口返回的 `readExecution.mode` 记录 `ssh` 或 `local-fallback`。Mac 暂时离线、账号切换或两端代码版本不同，原客户端会用自己的登录重新查询。移除该配置即可恢复 Windows 查询。草稿、审核、发布、归档和原队列继续按各自既有入口执行。
+
 配置可选的 `layoutWorker` 后，原准备流程通过 SSH 将冻结节点、排版时间、AI 标签和已确定的配图标记交给计算机生成标题、正文、HTML 与层级。配置中的 `host` 为已核对主机密钥的 SSH 别名，`python` 与 `script` 为远端 Python 和本仓库 `scripts/zhihu_layout_worker.py` 的绝对路径。两端使用相同的排版源码、`markdown-it-py` 和 `mdurl` 版本。回读核对输入、排版程序和结果摘要，预览的 `layoutExecution.mode` 记录 `ssh` 或 `local-fallback`。计算机离线或版本不一致时，原进程在本地重算这一步。身份查询、配图上传、人工审核和正式提交继续使用原账号和原账本。
 
 「每日知乎短文」和「知乎文章」沿用同一发布程序，各用一个 Windows 任务、配置目录、锁和回执。同一正式时段每条队列各最多发布一篇。文内直属节点用 `%` 标记，文外节点同时加对应文档标签和 `%`。两条队列均保留首次发布时间，「知乎文章」省略篇号和天数。

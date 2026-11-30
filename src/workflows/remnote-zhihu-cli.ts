@@ -63,6 +63,14 @@ const Config = z
       .optional(),
     requirePreflight: z.boolean().optional(),
     controlledSync: z.boolean().optional(),
+    seriesWorker: z
+      .object({
+        host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
+        python: z.string().refine(path.posix.isAbsolute),
+        script: z.string().refine(path.posix.isAbsolute),
+        tabReader: z.string().refine(path.posix.isAbsolute),
+      })
+      .optional(),
     layoutWorker: z
       .object({
         host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
@@ -312,7 +320,10 @@ export class ZhihuPublisher implements ArticlePublisher {
     });
   }
   seriesStats(): Promise<SeriesStats> {
-    return this.call("series");
+    return this.call(
+      "series",
+      this.config.seriesWorker ? { seriesWorker: this.config.seriesWorker } : {},
+    );
   }
   createDraft(): Promise<{ id: string }> {
     return this.call("create-draft");

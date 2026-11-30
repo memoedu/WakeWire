@@ -16,6 +16,7 @@ from PIL import Image
 from zhihu_cli.client import ZHIHU_IMAGE_API, ZhihuClient
 from zhihu_article_diagrams import diagram_images
 from zhihu_layout_worker import compute_layout, render_worker_diagram
+from zhihu_series_reader import read_native_series, remote_series
 from zhihu_article_format import (
     ArticleLayout,
     VisibleText,
@@ -528,6 +529,13 @@ def main(request):
         if account["id"] != request["expectedAccountId"]:
             raise ValueError("zhihu_account_changed")
         if action == "series":
+            worker = request.get("seriesWorker")
+            if worker:
+                check_column(client, request["columnId"])
+                stats = remote_series(worker, account["id"], request["columnId"])
+                if stats is not None:
+                    return {**stats, "readExecution": {"mode": "ssh", "host": worker["host"]}}
+                return {**series_stats(client, request["columnId"]), "readExecution": {"mode": "local-fallback"}}
             return series_stats(client, request["columnId"])
         if action == "columns-for-tags":
             return columns_for_tags(client, account["urlToken"], request["tags"])
@@ -556,7 +564,11 @@ def main(request):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps({"ok": True, "data": main(json.load(sys.stdin))}, ensure_ascii=False))
+        if sys.argv[1:2] == ["--native-series"]:
+            result = read_native_series(sys.stdin.buffer.read(2049), sys.argv[2], series_stats)
+        else:
+            result = main(json.load(sys.stdin))
+        print(json.dumps({"ok": True, "data": result}, ensure_ascii=False))
     except Exception as error:
         # Upstream exceptions can include response bodies; expose class or our fixed codes only.
         code = str(error) if type(error) is ValueError else type(error).__name__
