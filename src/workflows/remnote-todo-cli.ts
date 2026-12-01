@@ -42,7 +42,9 @@ import {
 } from "./remnote-todo.js";
 
 export const ConfigSchema = z.object({
-  documentRemId: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  documentRemId: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
+  expectedKbId: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
+  maintenanceOnly: z.boolean().optional(),
   cwd: z.string().min(1),
   mcpUrl: z.string().url(),
   wakewireHome: z.string().min(1),
@@ -58,7 +60,9 @@ export const ConfigSchema = z.object({
   pendingRepairConfig: z.string().optional(),
   desktopDispatch: z.object({ module: z.string(), bridgeConfigFile: z.string() }).optional(),
   legacyReceipts: CommandSourceSchema.shape.legacyReceipts,
-});
+}).refine(config => config.maintenanceOnly
+  ? !config.documentRemId && !!config.maintenanceDocumentsFile && !!config.expectedKbId
+  : !!config.documentRemId, 'Set a one-off document or bind an exact maintenance-only knowledge base');
 type Config = z.infer<typeof ConfigSchema>;
 
 export async function commandSources(
@@ -68,12 +72,12 @@ export async function commandSources(
   sources: CommandSource[];
   maintenance?: MaintenanceDocuments;
 }> {
-  const ordinary = CommandSourceSchema.parse({
+  const ordinary = config.maintenanceOnly ? [] : [CommandSourceSchema.parse({
     documentRemId: config.documentRemId,
     title: "一次性命令",
     legacyReceipts: config.legacyReceipts,
-  });
-  if (!config.maintenanceDocumentsFile) return { sources: [ordinary] };
+  })];
+  if (!config.maintenanceDocumentsFile) return { sources: ordinary };
   if (!path.isAbsolute(config.maintenanceDocumentsFile))
     throw new Error("maintenance documents path must be absolute");
   const maintenance = MaintenanceDocumentsSchema.parse(
@@ -86,7 +90,7 @@ export async function commandSources(
     throw new Error("ordinary and maintenance command sources overlap");
   return {
     sources: [
-      ordinary,
+      ...ordinary,
       ...(remnote ? await discoverSources(remnote, maintenance) : maintenance.documents),
     ],
     maintenance,
@@ -118,7 +122,7 @@ function unwrap(result: unknown): unknown {
 
 export class RemNoteMcp implements RemNoteReader {
   private readonly client = new Client({ name: "wakewire-remnote-todo", version: VERSION });
-  async connect(url: string): Promise<void> {
+  async connect(url: string, expectedKbId?: string): Promise<void> {
     const parsed = new URL(url);
     if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
       throw new Error("RemNote workflow requires a local MCP endpoint");
@@ -128,9 +132,13 @@ export class RemNoteMcp implements RemNoteReader {
     const status = (await this.call("remnote_status", {})) as {
       connected?: boolean;
       acceptWriteOperations?: boolean;
+      knowledgeBaseId?: string;
     };
     if (!status.connected || !status.acceptWriteOperations) {
       throw new Error("RemNote bridge is disconnected or write operations are disabled");
+    }
+    if (expectedKbId && status.knowledgeBaseId !== expectedKbId) {
+      throw new Error("RemNote command source knowledge base differs");
     }
   }
   async close(): Promise<void> {
@@ -468,7 +476,7 @@ async function runUnlocked(
   let openedDispatcher: CommandDispatcher | undefined;
   try {
     await verifyDaemon(!config.desktopDispatch);
-    await remnote.connect(config.mcpUrl);
+    await remnote.connect(config.mcpUrl, config.expectedKbId);
     const dispatcher = await createDispatcher(config, options);
     openedDispatcher = dispatcher;
     const excluded = new Set<string>();
@@ -789,7 +797,7 @@ async function main(): Promise<void> {
     const release = command === "catalog" ? () => {} : commandLock(configFile);
     const remnote = new RemNoteMcp();
     try {
-      await remnote.connect(config.mcpUrl);
+      await remnote.connect(config.mcpUrl, config.expectedKbId);
       const { sources } = await commandSources(config, remnote);
       const rows = [];
       for (const source of sources)
@@ -860,7 +868,7 @@ async function main(): Promise<void> {
   }
   const remnote = new RemNoteMcp();
   try {
-    await remnote.connect(config.mcpUrl);
+    await remnote.connect(config.mcpUrl, config.expectedKbId);
     const dispatcher = await createDispatcher(config);
     await dispatcher.close?.();
     const { sources, maintenance } = await commandSources(config, remnote);

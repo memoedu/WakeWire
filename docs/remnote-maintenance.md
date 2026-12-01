@@ -17,6 +17,8 @@
 
 普通入口配置的 `maintenanceDocumentsFile` 指向本机对象映射，格式如下；每份 Document 可以说明一个项目、多个项目或一套工作流，不强制仓库一对一。
 
+独立库只有维护目录时，可设 `maintenanceOnly: true`，同时提供 `maintenanceDocumentsFile` 和 `expectedKbId`，省略 `documentRemId`。扫描仅在 MCP 报告的库身份相符时读取该维护根的直接 Document，空目录是有效结果。
+
 ```json
 {
   "rootRemId": "maintenance-root-id",
