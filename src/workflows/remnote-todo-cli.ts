@@ -65,7 +65,13 @@ const commandConfigShape = z.object({
   maintenanceDocumentsFile: z.string().optional(),
   pendingRepairModule: z.string().optional(),
   pendingRepairConfig: z.string().optional(),
-  desktopDispatch: z.object({ module: z.string(), bridgeConfigFile: z.string() }).optional(),
+  desktopDispatch: z
+    .object({
+      module: z.string(),
+      bridgeConfigFile: z.string(),
+      sourceHost: z.enum(["local", "mac"]).optional(),
+    })
+    .optional(),
   legacyReceipts: CommandSourceSchema.shape.legacyReceipts,
 });
 export const ConfigSchema = commandConfigShape.refine(
@@ -418,6 +424,7 @@ async function createDispatcher(
       workspace: config.cwd,
       projectId: config.appProjectId,
       sendOptions: options.sendOptions,
+      sourceHost: config.desktopDispatch.sourceHost,
     });
   return {
     ...desktop,

@@ -5,19 +5,34 @@ param(
     [ValidateSet('scheduled','run','promote')][string]$Action = 'scheduled'
 )
 $ErrorActionPreference = 'Stop'
-$log = Join-Path (Split-Path -Parent $Config) 'scheduler.log'
-$maintenanceExit = 0
-$settings = Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
-if ($Action -eq 'promote' -or ($Action -eq 'scheduled' -and (Get-Date).Hour -eq 1)) {
-    & $Node $Entry promote $Config 2>&1 | Tee-Object -FilePath $log -Append
-    exit $LASTEXITCODE
+$primary = Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
+$command = if ($Action -eq 'promote' -or ($Action -eq 'scheduled' -and (Get-Date).Hour -eq 1)) { 'promote' } else { 'run' }
+$configs = @($Config) + @($primary.scheduledMaintenanceConfigs | Where-Object { $_ })
+$seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$visitedKbs = [Collections.Generic.HashSet[string]]::new()
+if ($primary.expectedKbId) { [void]$visitedKbs.Add($primary.expectedKbId) }
+$status = 0
+foreach ($file in $configs) {
+    try {
+        if (![IO.Path]::IsPathFullyQualified($file)) { throw 'The scheduled command configuration needs an absolute path.' }
+        $fullPath = (Resolve-Path -LiteralPath $file -ErrorAction Stop).ProviderPath
+        if (!$seen.Add($fullPath)) { continue }
+        $settings = Get-Content -LiteralPath $fullPath -Raw | ConvertFrom-Json
+        if ($seen.Count -gt 1 -and (!$settings.maintenanceOnly -or !$settings.expectedKbId -or
+                !$settings.maintenanceDocumentsFile -or !$visitedKbs.Add($settings.expectedKbId))) {
+            throw 'Additional scheduled sources require a distinct, bound maintenance knowledge base.'
+        }
+        $log = Join-Path (Split-Path -Parent $fullPath) 'scheduler.log'
+        if ($command -eq 'run' -and $settings.maintenanceConfigFile -and !$settings.maintenanceDocumentsFile) {
+            $legacy = Join-Path (Split-Path -Parent $Entry) 'remnote-maintenance-cli.js'
+            & $Node $legacy run $settings.maintenanceConfigFile 2>&1 | Tee-Object -FilePath $log -Append
+            if ($LASTEXITCODE -ne 0 -and !$status) { $status = $LASTEXITCODE }
+        }
+        & $Node $Entry $command $fullPath 2>&1 | Tee-Object -FilePath $log -Append
+        if ($LASTEXITCODE -ne 0 -and !$status) { $status = $LASTEXITCODE }
+    } catch {
+        Write-Error -Message $_.Exception.Message -ErrorAction Continue
+        if (!$status) { $status = 1 }
+    }
 }
-if ($settings.maintenanceConfigFile -and -not $settings.maintenanceDocumentsFile) {
-    $maintenanceEntry = Join-Path (Split-Path -Parent $Entry) 'remnote-maintenance-cli.js'
-    & $Node $maintenanceEntry run $settings.maintenanceConfigFile 2>&1 | Tee-Object -FilePath $log -Append
-    $maintenanceExit = $LASTEXITCODE
-}
-& $Node $Entry run $Config 2>&1 | Tee-Object -FilePath $log -Append
-$todoExit = $LASTEXITCODE
-if ($maintenanceExit -ne 0) { exit $maintenanceExit }
-exit $todoExit
+exit $status
