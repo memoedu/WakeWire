@@ -41,9 +41,15 @@ import {
   type TodoTask,
 } from "./remnote-todo.js";
 
-export const ConfigSchema = z.object({
-  documentRemId: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
-  expectedKbId: z.string().regex(/^[A-Za-z0-9_-]+$/).optional(),
+const commandConfigShape = z.object({
+  documentRemId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  expectedKbId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
   maintenanceOnly: z.boolean().optional(),
   cwd: z.string().min(1),
   mcpUrl: z.string().url(),
@@ -60,9 +66,14 @@ export const ConfigSchema = z.object({
   pendingRepairConfig: z.string().optional(),
   desktopDispatch: z.object({ module: z.string(), bridgeConfigFile: z.string() }).optional(),
   legacyReceipts: CommandSourceSchema.shape.legacyReceipts,
-}).refine(config => config.maintenanceOnly
-  ? !config.documentRemId && !!config.maintenanceDocumentsFile && !!config.expectedKbId
-  : !!config.documentRemId, 'Set a one-off document or bind an exact maintenance-only knowledge base');
+});
+export const ConfigSchema = commandConfigShape.refine(
+  (config) =>
+    config.maintenanceOnly
+      ? !config.documentRemId && !!config.maintenanceDocumentsFile && !!config.expectedKbId
+      : !!config.documentRemId,
+  "Set a one-off document or bind an exact maintenance-only knowledge base",
+);
 type Config = z.infer<typeof ConfigSchema>;
 
 export async function commandSources(
@@ -72,11 +83,15 @@ export async function commandSources(
   sources: CommandSource[];
   maintenance?: MaintenanceDocuments;
 }> {
-  const ordinary = config.maintenanceOnly ? [] : [CommandSourceSchema.parse({
-    documentRemId: config.documentRemId,
-    title: "一次性命令",
-    legacyReceipts: config.legacyReceipts,
-  })];
+  const ordinary = config.maintenanceOnly
+    ? []
+    : [
+        CommandSourceSchema.parse({
+          documentRemId: config.documentRemId,
+          title: "一次性命令",
+          legacyReceipts: config.legacyReceipts,
+        }),
+      ];
   if (!config.maintenanceDocumentsFile) return { sources: ordinary };
   if (!path.isAbsolute(config.maintenanceDocumentsFile))
     throw new Error("maintenance documents path must be absolute");
