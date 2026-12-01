@@ -145,6 +145,7 @@ describe("shared RemNote command sources", () => {
       documents: [{ documentRemId: "doc", title: "组合", scope: "项目甲、项目乙及其配套工作流" }],
     };
     expect(MaintenanceDocumentsSchema.parse(config).documents).toHaveLength(1);
+    expect(MaintenanceDocumentsSchema.parse({ ...config, documents: [] }).documents).toEqual([]);
     expect(
       MaintenanceDocumentsSchema.safeParse({
         ...config,

@@ -24,7 +24,7 @@ export const CommandSourceSchema = z.object({
 export const MaintenanceDocumentsSchema = z
   .object({
     rootRemId: RemId,
-    documents: z.array(CommandSourceSchema).min(1),
+    documents: z.array(CommandSourceSchema),
   })
   .superRefine((config, ctx) => {
     const ids = config.documents.map((source) => source.documentRemId);
