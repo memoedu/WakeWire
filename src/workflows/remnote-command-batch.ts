@@ -8,6 +8,8 @@ import {
   isCommandSeparator,
   losslessTitle,
   NUMBERED_MARKER,
+  QUEUED_BUCKET,
+  queuedCommandHead,
   type RemNode,
   type RemNoteReader,
   type TodoReceipt,
@@ -15,7 +17,7 @@ import {
 } from "./remnote-todo.js";
 
 const MemberSchema = z.object({
-  trigger: z.literal("pending").optional(),
+  trigger: z.enum(["pending", "queued"]).optional(),
   taskRemId: z.string().min(1),
   parentRemId: z.string().min(1),
   contextRemId: z.string().min(1),
@@ -67,7 +69,7 @@ export function maintenanceBatch(tasks: TodoTask[], contiguous = false): TodoTas
   const documentRemId = tasks[0]?.documentRemId as string;
   if (tasks.some((t) => t.documentRemId !== documentRemId))
     throw new Error("cannot batch different Documents");
-  const pending = tasks.filter((t) => t.trigger === "pending");
+  const pending = tasks.filter((t) => t.trigger === "pending" || t.trigger === "queued");
   const unnumbered = tasks.filter((t) => sequence(t.title) === undefined);
   const first =
     pending.length || unnumbered.length
@@ -132,6 +134,16 @@ async function fingerprint(
 
 export async function verifyFrozenCommand(remnote: RemNoteReader, task: TodoTask): Promise<void> {
   const batch = task.commandBatch;
+  if (task.trigger === "queued") {
+    if (!task.parentRemId) throw new Error("排队命令缺少原节点");
+    const parent = await remnote.read(task.parentRemId);
+    if (
+      parent.title.trim() !== QUEUED_BUCKET ||
+      parent.parentRemId !== task.documentRemId ||
+      (await queuedCommandHead(remnote, parent.remId))?.remId !== task.taskRemId
+    )
+      throw new Error("排队首项已变化，保留原回执等待核对");
+  }
   if (batch?.contiguous) {
     const first = batch.members[0];
     if (!first) throw new Error("命令批次缺少原节点");
