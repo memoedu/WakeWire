@@ -53,6 +53,7 @@ const commandConfigShape = z.object({
   maintenanceOnly: z.boolean().optional(),
   cwd: z.string().min(1),
   mcpUrl: z.string().url(),
+  mcpBearerTokenFile: z.string().optional(),
   wakewireHome: z.string().min(1),
   provider: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/),
   sourceId: z.string().optional(),
@@ -137,13 +138,25 @@ function unwrap(result: unknown): unknown {
 
 export class RemNoteMcp implements RemNoteReader {
   private readonly client = new Client({ name: "wakewire-remnote-todo", version: VERSION });
-  async connect(url: string, expectedKbId?: string): Promise<void> {
+  async connect(url: string, expectedKbId?: string, tokenFile?: string): Promise<void> {
     const parsed = new URL(url);
     if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
       throw new Error("RemNote workflow requires a local MCP endpoint");
     }
     // SDK 1.x declares sessionId differently in its class and Transport interface.
-    await this.client.connect(new StreamableHTTPClientTransport(parsed) as Transport);
+    if (tokenFile && !path.isAbsolute(tokenFile))
+      throw new Error("MCP token path must be absolute");
+    const token = tokenFile ? fs.readFileSync(tokenFile, "utf8").trim() : undefined;
+    await this.client.connect(
+      new StreamableHTTPClientTransport(
+        parsed,
+        token
+          ? {
+              requestInit: { headers: { Authorization: `Bearer ${token}` }, redirect: "error" },
+            }
+          : undefined,
+      ) as Transport,
+    );
     const status = (await this.call("remnote_status", {})) as {
       connected?: boolean;
       acceptWriteOperations?: boolean;
@@ -155,6 +168,24 @@ export class RemNoteMcp implements RemNoteReader {
     if (expectedKbId && status.knowledgeBaseId !== expectedKbId) {
       throw new Error("RemNote command source knowledge base differs");
     }
+  }
+  async verifyIdleKnowledgeBase(expectedKbId: string) {
+    const status = z
+      .object({
+        connected: z.boolean(),
+        kbId: z.string(),
+        busy: z.boolean(),
+        kbWriteGuard: z.object({ expectedKbId: z.string(), writesAllowed: z.boolean() }),
+      })
+      .parse(await this.call("bulk_import_status", {}));
+    if (
+      !status.connected ||
+      status.kbId !== expectedKbId ||
+      status.busy ||
+      status.kbWriteGuard.expectedKbId !== expectedKbId ||
+      !status.kbWriteGuard.writesAllowed
+    )
+      throw new Error("排队处理等待原知识库的导入与写入状态就绪");
   }
   async close(): Promise<void> {
     await this.client.close();
@@ -321,11 +352,14 @@ async function setup(config: Config, configFile: string): Promise<void> {
 type DispatchOptions = {
   sendOptions?: { model: string; effort: string; deliveryMode: string };
   resumeOnly?: boolean;
+  queueOnly?: boolean;
+  openDesktop?: () => CommandDispatcher;
 };
 type CommandDispatcher = TodoDispatcher & {
   pending?(documentRemId: string): Promise<Array<{ task: TodoTask; receipt: TodoReceipt }>>;
   advance?(id: string): Promise<void>;
   acknowledge?(id: string): Promise<void>;
+  queueBlock?(documentRemId: string, sourceDeliveryId: string): Promise<string | undefined>;
   close?(): Promise<void>;
 };
 
@@ -334,6 +368,7 @@ async function createDispatcher(
   options: DispatchOptions = {},
 ): Promise<CommandDispatcher> {
   const routeId = config.routeId;
+  if (!routeId && options.queueOnly && options.openDesktop) return options.openDesktop();
   if (!routeId) throw new Error("run setup before scanning");
   const route = (await api<{ routes: Route[] }>("/api/routes")).routes.find(
     (candidate) => candidate.id === routeId,
@@ -376,12 +411,14 @@ async function createDispatcher(
   if (!path.isAbsolute(module) || !path.isAbsolute(bridgeConfigFile))
     throw new Error("desktop command dispatcher requires absolute local bindings");
   const adapter = await import(pathToFileURL(module).href);
-  const desktop: CommandDispatcher = adapter.createDesktopDispatcher({
-    bridgeConfigFile,
-    workspace: config.cwd,
-    projectId: config.appProjectId,
-    sendOptions: options.sendOptions,
-  });
+  const desktop: CommandDispatcher =
+    options.openDesktop?.() ??
+    adapter.createDesktopDispatcher({
+      bridgeConfigFile,
+      workspace: config.cwd,
+      projectId: config.appProjectId,
+      sendOptions: options.sendOptions,
+    });
   return {
     ...desktop,
     async receipt(id) {
@@ -403,6 +440,7 @@ interface RunReport {
   prepared: Array<{ remId: string; promptSha256: string; characters: number }>;
   acknowledged: Array<{ remId: string; threadId: string; turnId: string }>;
   pending: string[];
+  queueWait?: string;
   errors: Array<{ remId?: string; message: string }>;
   documents: Array<{ documentRemId: string; title: string; markedTasks: number }>;
   suppressedLegacy: Array<{ remId: string; deliveryId: string }>;
@@ -478,24 +516,43 @@ async function runUnlocked(
   const reportFile = path.join(
     path.dirname(configFile),
     dryRun
-      ? "last-scan.json"
-      : options.resumeOnly && documentRemId
-        ? `last-resumed-${documentRemId}.json`
-        : documentRemId
-          ? `last-immediate-${documentRemId}.json`
-          : "last-run.json",
+      ? options.queueOnly
+        ? `last-queue-scan-${documentRemId}.json`
+        : "last-scan.json"
+      : options.queueOnly
+        ? `last-queue-run-${documentRemId}.json`
+        : options.resumeOnly && documentRemId
+          ? `last-resumed-${documentRemId}.json`
+          : documentRemId
+            ? `last-immediate-${documentRemId}.json`
+            : "last-run.json",
   );
   const save = () =>
     fs.writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   const remnote = new RemNoteMcp();
   let openedDispatcher: CommandDispatcher | undefined;
   try {
-    await verifyDaemon(!config.desktopDispatch);
-    await remnote.connect(config.mcpUrl, config.expectedKbId);
+    if (
+      options.queueOnly &&
+      (!documentRemId ||
+        !config.expectedKbId ||
+        !config.desktopDispatch ||
+        !options.openDesktop ||
+        pendingOnly ||
+        onlyRemIds ||
+        options.resumeOnly)
+    )
+      throw new Error("排队处理须绑定精确 Document、知识库和本机桌面分发器");
+    if (!options.queueOnly || config.routeId) await verifyDaemon(!config.desktopDispatch);
+    await remnote.connect(config.mcpUrl, config.expectedKbId, config.mcpBearerTokenFile);
+    if (options.queueOnly && config.expectedKbId)
+      await remnote.verifyIdleKnowledgeBase(config.expectedKbId);
     const dispatcher = await createDispatcher(config, options);
     openedDispatcher = dispatcher;
     const excluded = new Set<string>();
     const { sources, maintenance } = await commandSources(config, remnote);
+    if (options.queueOnly && !sources.some((source) => source.documentRemId === documentRemId))
+      throw new Error("排队处理 Document 不在绑定目录内");
     for (const source of sources) excluded.add(source.documentRemId);
     if (maintenance) excluded.add(maintenance.rootRemId);
     if (config.maintenanceConfigFile && !maintenance) {
@@ -522,17 +579,19 @@ async function runUnlocked(
           config.desktopDispatch
         ) {
           const query = new URLSearchParams({ documentRemId: source.documentRemId });
-          const prior = (
-            await api<{
-              deliveries: Array<
-                TodoReceipt & {
-                  sourceDeliveryId: string;
-                  renderedPrompt: string;
-                  event: { payload: Record<string, unknown> };
-                }
-              >;
-            }>(`/api/routes/${config.routeId}/command-batches?${query}`)
-          ).deliveries;
+          const prior = !config.routeId
+            ? []
+            : (
+                await api<{
+                  deliveries: Array<
+                    TodoReceipt & {
+                      sourceDeliveryId: string;
+                      renderedPrompt: string;
+                      event: { payload: Record<string, unknown> };
+                    }
+                  >;
+                }>(`/api/routes/${config.routeId}/command-batches?${query}`)
+              ).deliveries;
           const desktop = (await dispatcher.pending?.(source.documentRemId)) ?? [];
           const resumed = prior
             .map<TodoTask>((delivery) => {
@@ -544,7 +603,8 @@ async function runUnlocked(
                 commandBatch: batch,
               };
             })
-            .concat(desktop.map(({ task }) => task));
+            .concat(desktop.map(({ task }) => task))
+            .filter((task) => (task.trigger === "queued") === Boolean(options.queueOnly));
           if (resumed.length) {
             for (const task of resumed) {
               for (const member of task.commandBatch?.members ?? [task]) {
@@ -564,6 +624,28 @@ async function runUnlocked(
           }
         }
         if (options.resumeOnly) continue;
+        if (options.queueOnly) {
+          if (frozen.size) continue;
+          const scan = await scanCommandSource(remnote, source, excluded, undefined, true);
+          report.scanned += scan.nodeCount;
+          report.markedTasks += scan.tasks.length;
+          report.documents.push({
+            documentRemId: source.documentRemId,
+            title: source.title,
+            markedTasks: scan.tasks.length,
+          });
+          const head = maintenanceBatch(scan.tasks);
+          if (!head) continue;
+          if (!dispatcher.queueBlock) throw new Error("排队完成状态不可回读");
+          const waiting = dryRun
+            ? undefined
+            : await dispatcher.queueBlock(source.documentRemId, head.sourceDeliveryId);
+          if (waiting) {
+            report.queueWait = waiting;
+            report.pending.push(head.taskRemId);
+          } else tasks.push(head);
+          continue;
+        }
         if (!dryRun) await ensureCommandBuckets(remnote, source.documentRemId);
         const scan = await scanCommandSource(remnote, source, excluded, (scanned) =>
           console.log(JSON.stringify({ documentRemId: source.documentRemId, scanned })),
@@ -670,7 +752,10 @@ async function runUnlocked(
     const pending = new Map((dryRun ? [] : tasks).map((task) => [task.taskRemId, task]));
     for (const task of dryRun ? [] : tasks) {
       try {
-        if (task.commandBatch?.contiguous && !(await dispatcher.receipt(task.sourceDeliveryId)))
+        if (
+          (task.commandBatch?.contiguous || task.trigger === "queued") &&
+          !(await dispatcher.receipt(task.sourceDeliveryId))
+        )
           await verifyFrozenCommand(remnote, task);
         await ensureQueued(dispatcher, task);
       } catch (error) {
@@ -681,7 +766,9 @@ async function runUnlocked(
         pending.delete(task.taskRemId);
       }
     }
-    const deadline = Date.now() + (config.desktopDispatch ? 1 : config.waitMinutes) * 60_000;
+    const deadline = options.queueOnly
+      ? Infinity
+      : Date.now() + (config.desktopDispatch ? 1 : config.waitMinutes) * 60_000;
     let lastProgress = 0;
     while (pending.size && Date.now() < deadline) {
       for (const [remId, task] of pending) {
@@ -747,7 +834,7 @@ async function runUnlocked(
       }
       report.pending = [...awaitingRepair, ...pending.keys()];
       save();
-      if (Date.now() - lastProgress > 60_000) {
+      if (!options.queueOnly && Date.now() - lastProgress > 60_000) {
         console.log(
           JSON.stringify({
             acknowledged: report.acknowledged.length,
@@ -757,6 +844,7 @@ async function runUnlocked(
         );
         lastProgress = Date.now();
       }
+      if (options.queueOnly) break;
       if (pending.size) await new Promise((resolve) => setTimeout(resolve, 5_000));
     }
     // A desktop receipt may arrive after this process's wait window. Preserve
@@ -771,23 +859,25 @@ async function runUnlocked(
     report.status = report.errors.length || report.pending.length ? "partial" : "completed";
     report.summary = report.errors.length
       ? `发送未完成：${report.errors[0]?.message}`
-      : report.pending.length
-        ? "部分事项仍在等待修复或发送"
-        : report.acknowledged.length
-          ? "发送成功"
-          : "暂无待发送事项";
+      : (report.queueWait ??
+        (report.pending.length
+          ? "部分事项仍在等待修复或发送"
+          : report.acknowledged.length
+            ? "发送成功"
+            : "暂无待发送事项"));
     save();
   }
-  console.log(
-    JSON.stringify({
-      scanned: report.scanned,
-      markedTasks: report.markedTasks,
-      acknowledged: report.acknowledged.length,
-      pending: report.pending.length,
-      errors: report.errors.length,
-      reportFile,
-    }),
-  );
+  if (!options.queueOnly)
+    console.log(
+      JSON.stringify({
+        scanned: report.scanned,
+        markedTasks: report.markedTasks,
+        acknowledged: report.acknowledged.length,
+        pending: report.pending.length,
+        errors: report.errors.length,
+        reportFile,
+      }),
+    );
   return report;
 }
 
@@ -812,14 +902,14 @@ async function main(): Promise<void> {
     const release = command === "catalog" ? () => {} : commandLock(configFile);
     const remnote = new RemNoteMcp();
     try {
-      await remnote.connect(config.mcpUrl, config.expectedKbId);
+      await remnote.connect(config.mcpUrl, config.expectedKbId, config.mcpBearerTokenFile);
       const { sources } = await commandSources(config, remnote);
       const rows = [];
       for (const source of sources)
         rows.push({
           ...source,
           ...(command === "buckets"
-            ? { buckets: await ensureCommandBuckets(remnote, source.documentRemId) }
+            ? { buckets: await ensureCommandBuckets(remnote, source.documentRemId, true) }
             : {}),
           ...(command === "promote"
             ? { moved: await promoteOvernight(remnote, source.documentRemId) }
@@ -883,7 +973,7 @@ async function main(): Promise<void> {
   }
   const remnote = new RemNoteMcp();
   try {
-    await remnote.connect(config.mcpUrl, config.expectedKbId);
+    await remnote.connect(config.mcpUrl, config.expectedKbId, config.mcpBearerTokenFile);
     const dispatcher = await createDispatcher(config);
     await dispatcher.close?.();
     const { sources, maintenance } = await commandSources(config, remnote);

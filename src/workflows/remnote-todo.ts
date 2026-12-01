@@ -32,7 +32,7 @@ export interface RemNoteReader {
 }
 
 export interface TodoTask {
-  trigger?: "pending" | undefined;
+  trigger?: "pending" | "queued" | undefined;
   parentRemId?: string;
   commandBatch?: CommandBatch;
   developerInstructions?: string;
@@ -43,6 +43,7 @@ export interface TodoTask {
   title: string;
   prompt: string;
   subtreeFingerprint?: string;
+  attachmentRemIds?: string[];
 }
 
 export interface TodoReceipt {
@@ -73,12 +74,14 @@ export function displayStartedTitle(title: string, numbered = false): string {
 }
 
 const LEGACY_STARTED = /^(\s*(?:\*\*|__|~~|\*|_)*)已开始[：:]/u;
+export const QUEUED_BUCKET = "排队处理";
 
 function isTaskRoot(nodes: Map<string, RemNode>, node: RemNode, documentRemId: string): boolean {
   const parent = nodes.get(node.parentRemId ?? "");
   return (
     node.parentRemId === documentRemId ||
-    (parent?.parentRemId === documentRemId && ["已开始", "待发送"].includes(parent.title.trim()))
+    (parent?.parentRemId === documentRemId &&
+      ["已开始", "待发送", QUEUED_BUCKET].includes(parent.title.trim()))
   );
 }
 
@@ -110,6 +113,15 @@ export function hasBlankTitle(node: RemNode): boolean {
 
 export async function isCommandSeparator(remnote: RemNoteReader, node: RemNode): Promise<boolean> {
   return hasBlankTitle(node) && (await allChildren(remnote, node.remId)).length === 0;
+}
+
+export async function queuedCommandHead(remnote: RemNoteReader, bucket: string) {
+  for (const node of await allChildren(remnote, bucket)) {
+    if (node.parentRemId !== bucket || (await isCommandSeparator(remnote, node))) continue;
+    if (node.remType === "portal" || node.remType === "document")
+      throw new Error("排队首项须为当前 Document 的实体命令节点");
+    return node;
+  }
 }
 
 /** Surround a contiguous group without changing any of its members or a user's existing blanks. */
@@ -210,6 +222,7 @@ export async function scanTodo(
   excludedRemIds: ReadonlySet<string> = new Set(),
   numbered = false,
   pendingBucketId?: string,
+  queuedHead?: { bucket: string; id: string },
 ): Promise<{
   tasks: TodoTask[];
   pendingGroups: TodoTask[][];
@@ -226,6 +239,7 @@ export async function scanTodo(
       const page = await remnote.children(parent, cursor);
       for (const child of page.children) {
         if (excludedRemIds.has(child.remId)) continue;
+        if (queuedHead && parent === queuedHead.bucket && child.remId !== queuedHead.id) continue;
         if (child.parentRemId && child.parentRemId !== parent) continue;
         if (nodes.has(child.remId) || child.remId === documentRemId) continue;
         nodes.set(child.remId, { ...child, parentRemId: parent });
@@ -256,6 +270,7 @@ export async function scanTodo(
     pendingRoots.add(node.remId);
   }
   const marked = [...nodes.values()].filter((node) => {
+    if (queuedHead) return node.remId === queuedHead.id;
     if (pendingRoots.has(node.remId)) return true;
     if (!isMarked(node.title)) return false;
     let parent = node.parentRemId;
@@ -282,7 +297,11 @@ export async function scanTodo(
   const tasks = marked
     .filter((node) => !conflicts.has(node.remId))
     .map((node) => ({
-      ...(pendingRoots.has(node.remId) ? { trigger: "pending" as const } : {}),
+      ...(queuedHead
+        ? { trigger: "queued" as const }
+        : pendingRoots.has(node.remId)
+          ? { trigger: "pending" as const }
+          : {}),
       taskRemId: node.remId,
       parentRemId: node.parentRemId as string,
       contextRemId: isTaskRoot(nodes, node, documentRemId)
@@ -305,6 +324,17 @@ export async function scanTodo(
       ),
     }));
   const byId = new Map(tasks.map((task) => [task.taskRemId, task]));
+  if (queuedHead) {
+    const task: TodoTask | undefined = byId.get(queuedHead.id);
+    if (task) {
+      const attachments: string[] = [];
+      for (const node of nodes.values()) {
+        if (node.remId !== queuedHead.bucket && (await remnote.read(node.remId)).media?.length)
+          attachments.push(node.remId);
+      }
+      if (attachments.length) task.attachmentRemIds = attachments;
+    }
+  }
   const pendingGroups = rootGroups.map((ids) => ids.map((id) => byId.get(id) as TodoTask));
   return { tasks, pendingGroups, conflicts: [...conflicts], nodeCount: nodes.size };
 }
@@ -374,7 +404,7 @@ export async function acknowledgeStarted(
   const current = await remnote.read(task.taskRemId);
   const expected = displayStartedTitle(task.title, numbered);
   if (
-    task.trigger === "pending" &&
+    (task.trigger === "pending" || task.trigger === "queued") &&
     current.title === task.title &&
     current.parentRemId === task.parentRemId
   ) {

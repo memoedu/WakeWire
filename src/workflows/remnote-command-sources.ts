@@ -3,6 +3,8 @@ import {
   allChildren,
   eventIdFor,
   isCommandSeparator,
+  QUEUED_BUCKET,
+  queuedCommandHead,
   type RemNoteReader,
   scanTodo,
   type TodoReceipt,
@@ -83,33 +85,53 @@ export async function scanCommandSource(
   source: CommandSource,
   excluded: ReadonlySet<string>,
   progress: (count: number) => void = () => {},
+  queueOnly = false,
 ): Promise<Awaited<ReturnType<typeof scanTodo>>> {
   const excludedIds = new Set(excluded);
   excludedIds.delete(source.documentRemId);
   const children = await allChildren(remnote, source.documentRemId);
+  const queued = children.filter((node) => node.title.trim() === QUEUED_BUCKET);
+  if (queueOnly && (queued.length > 1 || queued.some((node) => node.remType === "portal")))
+    throw new Error("排队处理节点不唯一或不是物理节点");
+  const bucket = queued[0]?.remId;
+  const head = queueOnly && bucket ? await queuedCommandHead(remnote, bucket) : undefined;
+  if (queueOnly && (!head || !bucket))
+    return { tasks: [], pendingGroups: [], conflicts: [], nodeCount: 0 };
   for (const node of children)
-    if (["已完成", ...deferredAliases, "凌晨处理"].includes(node.title.trim()))
+    if (
+      queueOnly
+        ? node.remId !== bucket
+        : ["已完成", ...deferredAliases, "凌晨处理", QUEUED_BUCKET].includes(node.title.trim())
+    )
       excludedIds.add(node.remId);
   const pending = children.filter((n) => n.title.trim() === "待发送");
-  if (pending.length > 1) throw new Error("document has multiple 待发送 buckets");
+  if (!queueOnly && pending.length > 1) throw new Error("document has multiple 待发送 buckets");
   const scan = await scanTodo(
     remnote,
     source.documentRemId,
     progress,
     excludedIds,
-    !!(source.context ?? source.scope),
-    pending[0]?.remId,
+    queueOnly || !!(source.context ?? source.scope),
+    queueOnly ? undefined : pending[0]?.remId,
+    head && bucket ? { bucket, id: head.remId } : undefined,
   );
   const instructions = maintenanceInstructions(source);
   for (const task of scan.tasks) {
-    const context =
+    let context =
       instructions ??
-      (task.trigger === "pending"
+      (task.trigger === "pending" || task.trigger === "queued"
         ? maintenanceInstructions({
             ...source,
             context: "一次性命令；按正文恢复必要的项目和工作流上下文。",
           })
         : undefined);
+    if (task.attachmentRemIds?.length) {
+      const attachmentContext =
+        "本条命令有 RemNote 附图。请通过绑定的 RemNote MCP 读取这些原节点的媒体元数据，再用同一入口查看附图：" +
+        task.attachmentRemIds.join("、") +
+        "。";
+      context = [context, attachmentContext].filter(Boolean).join("\n\n");
+    }
     if (context) task.developerInstructions = context;
   }
   return scan;
@@ -143,10 +165,16 @@ export async function discoverSources(
 export async function ensureCommandBuckets(
   remnote: RemNoteReader,
   documentRemId: string,
+  includeQueued = false,
 ): Promise<Record<string, string>> {
   const children = await allChildren(remnote, documentRemId),
     result: Record<string, string> = {};
-  for (const title of [deferredBucket, "凌晨处理", "待发送"]) {
+  for (const title of [
+    deferredBucket,
+    "凌晨处理",
+    "待发送",
+    ...(includeQueued ? [QUEUED_BUCKET] : []),
+  ]) {
     const matches = children.filter((n) => n.title.trim() === title);
     if (matches.length > 1) throw new Error(`multiple ${title} buckets`);
     const existing =

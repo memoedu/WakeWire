@@ -60,6 +60,38 @@ function fixture(extra: RemNode[] = []): RemNoteReader {
 }
 
 describe("shared RemNote command sources", () => {
+  it("keeps the queue out of normal scans and exports only its physical head", async () => {
+    const first = { remId: "first", title: "第一条", parentRemId: "queue" };
+    const blank = { remId: "blank", title: "", parentRemId: "queue" };
+    const remnote = fixture([
+      { remId: "queue", title: "排队处理", parentRemId: "doc" },
+      blank,
+      first,
+      { remId: "details", title: "%子正文", parentRemId: "first" },
+      { remId: "next", title: "%第二条", parentRemId: "queue" },
+    ]);
+    const source = CommandSourceSchema.parse({
+      documentRemId: "doc",
+      title: "项目",
+      context: "项目上下文",
+    });
+    const normal = await scanCommandSource(remnote, source, new Set(["other"]));
+    expect(normal.tasks.map((t) => t.taskRemId)).toEqual(["task"]);
+    const scan = () => scanCommandSource(remnote, source, new Set(["other"]), undefined, true);
+    const queue = await scan();
+    expect(queue.tasks.map((t) => t.taskRemId)).toEqual(["first"]);
+    const batch = maintenanceBatch(queue.tasks);
+    if (!batch) throw Error("missing queue head");
+    expect(batch.prompt).toBe("- 第一条\n  - %子正文");
+    expect(batch.commandBatch?.renumber).toEqual([]);
+    await expect(verifyFrozenCommand(remnote, batch)).resolves.toBeUndefined();
+    blank.title = "排到第一位";
+    await expect(verifyFrozenCommand(remnote, batch)).rejects.toThrow("首项已变化");
+    first.parentRemId = "doc";
+    blank.title = "";
+    expect((await scan()).tasks.map((t) => t.taskRemId)).toEqual(["next"]);
+  });
+
   it("sends ordered neighboring roots together and splits only at empty leaf siblings", async () => {
     const separator = { remId: "separator", title: " ", parentRemId: "pending" };
     const remnote = fixture([
