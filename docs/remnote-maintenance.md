@@ -19,6 +19,8 @@
 
 独立库只有维护目录时，可设 `maintenanceOnly: true`，同时提供 `maintenanceDocumentsFile` 和 `expectedKbId`，省略 `documentRemId`。扫描仅在 MCP 报告的库身份相符时读取该维护根的直接 Document，空目录是有效结果。
 
+沿用 Windows 待办计划时，可在主配置的 `scheduledMaintenanceConfigs` 数组中列出其他维护库的配置文件绝对路径。凌晨提升和定时发送逐库使用各自的目录、互斥锁和回执，一库离线时其他库仍可运行。每个额外配置须绑定不同的 `expectedKbId`，并可用 `desktopDispatch.sourceHost` 指定项目命令的执行设备（`mac` 或 `local`）。
+
 ```json
 {
   "rootRemId": "maintenance-root-id",
