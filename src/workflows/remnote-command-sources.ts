@@ -86,6 +86,7 @@ export async function scanCommandSource(
   excluded: ReadonlySet<string>,
   progress: (count: number) => void = () => {},
   queueOnly = false,
+  pendingOnly = false,
 ): Promise<Awaited<ReturnType<typeof scanTodo>>> {
   const excludedIds = new Set(excluded);
   excludedIds.delete(source.documentRemId);
@@ -106,6 +107,9 @@ export async function scanCommandSource(
       excludedIds.add(node.remId);
   const pending = children.filter((n) => n.title.trim() === "待发送");
   if (!queueOnly && pending.length > 1) throw new Error("document has multiple 待发送 buckets");
+  if (pendingOnly) {
+    for (const node of children) if (node.remId !== pending[0]?.remId) excludedIds.add(node.remId);
+  }
   const scan = await scanTodo(
     remnote,
     source.documentRemId,
