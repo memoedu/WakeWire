@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 /** Scans, immediate sends and promotion share one writer across processes. */
 export function commandLock(configFile: string): () => void {
@@ -17,7 +18,15 @@ export function commandLock(configFile: string): () => void {
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const prior = JSON.parse(fs.readFileSync(file, "utf8")) as { pid: number };
+      let prior: { pid: number };
+      try {
+        prior = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch (readError) {
+        if ((readError as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if (readError instanceof SyntaxError)
+          throw new Error("command-run-busy: 正在核对命令分发锁的所有者");
+        throw readError;
+      }
       try {
         process.kill(prior.pid, 0);
       } catch (e) {
@@ -29,4 +38,23 @@ export function commandLock(configFile: string): () => void {
     }
   }
   throw new Error("command-run-busy: 命令分发锁尚未释放");
+}
+
+/** A scheduled scan has no polling loop of its own to retry a busy writer. */
+export async function waitForCommandLock(configFile: string, timeoutMs = 120_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return commandLock(configFile);
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (
+        !(error instanceof Error) ||
+        !error.message.startsWith("command-run-busy:") ||
+        remaining <= 0
+      )
+        throw error;
+      await delay(Math.min(500, remaining));
+    }
+  }
 }

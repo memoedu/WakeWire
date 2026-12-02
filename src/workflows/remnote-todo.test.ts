@@ -1,3 +1,4 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   acknowledgeStarted,
@@ -11,6 +12,25 @@ import {
   startedTitle,
   type TodoTask,
 } from "./remnote-todo.js";
+import { RemNoteMcp } from "./remnote-todo-cli.js";
+
+it("retries interrupted MCP reads while mutations keep their original outcome", async () => {
+  const client = new RemNoteMcp();
+  const call = vi.spyOn(Client.prototype, "callTool");
+  try {
+    call.mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValueOnce({
+      content: [],
+      structuredContent: { children: [], hasMore: false },
+    });
+    await expect(client.children("root")).resolves.toEqual({ children: [], hasMore: false });
+    expect(call).toHaveBeenCalledTimes(2);
+    call.mockRejectedValue(new TypeError("fetch failed"));
+    await expect(client.updateTitle("node", "new")).rejects.toThrow("fetch failed");
+    expect(call).toHaveBeenCalledTimes(3);
+  } finally {
+    call.mockRestore();
+  }
+});
 
 function fixture(nodes: RemNode[], pageSize = 2): RemNoteReader {
   const map = new Map(nodes.map((node) => [node.remId, structuredClone(node)]));

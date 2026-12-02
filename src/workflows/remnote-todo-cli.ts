@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -16,7 +17,7 @@ import {
   maintenanceBatch,
   verifyFrozenCommand,
 } from "./remnote-command-batch.js";
-import { commandLock } from "./remnote-command-lock.js";
+import { commandLock, waitForCommandLock } from "./remnote-command-lock.js";
 import {
   type CommandSource,
   CommandSourceSchema,
@@ -197,16 +198,31 @@ export class RemNoteMcp implements RemNoteReader {
     await this.client.close();
   }
   protected async call(name: string, args: Record<string, unknown>): Promise<unknown> {
-    try {
-      return unwrap(
-        await this.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }),
-      );
-    } catch (error) {
-      const id = args.remId ?? args.parentRemId;
-      const context = typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) ? ` (${id})` : "";
-      throw new Error(
-        `${name}${context}: ${error instanceof Error ? error.message : "MCP request failed"}`,
-      );
+    const read = [
+      "remnote_list_children",
+      "remnote_read_note",
+      "remnote_status",
+      "bulk_import_status",
+    ].includes(name);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return unwrap(
+          await this.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "MCP request failed";
+        if (
+          read &&
+          attempt < 2 &&
+          /fetch failed|ECONNRESET|socket hang up|request timed out/i.test(message)
+        ) {
+          await delay(250 * (attempt + 1));
+          continue;
+        }
+        const id = args.remId ?? args.parentRemId;
+        const context = typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) ? ` (${id})` : "";
+        throw new Error(`${name}${context}: ${message}`, { cause: error });
+      }
     }
   }
   async children(parentRemId: string, cursor?: string): Promise<RemPage> {
@@ -483,7 +499,11 @@ export async function run(
   onlyRemIds?: string[],
   options: DispatchOptions = {},
 ): Promise<RunReport> {
-  const release = dryRun ? () => {} : commandLock(configFile);
+  const release = dryRun
+    ? () => {}
+    : documentRemId
+      ? commandLock(configFile)
+      : await waitForCommandLock(configFile);
   try {
     return await runUnlocked(
       config,
@@ -630,7 +650,11 @@ async function runUnlocked(
             tasks.push(...matching);
           }
         }
-        if (options.resumeOnly) continue;
+        if (
+          options.resumeOnly ||
+          (pendingOnly && selected?.size && [...selected].every((id) => frozen.has(id)))
+        )
+          continue;
         if (options.queueOnly) {
           if (frozen.size) continue;
           const scan = await scanCommandSource(remnote, source, excluded, undefined, true);
@@ -654,8 +678,14 @@ async function runUnlocked(
           continue;
         }
         if (!dryRun) await ensureCommandBuckets(remnote, source.documentRemId);
-        const scan = await scanCommandSource(remnote, source, excluded, (scanned) =>
-          console.log(JSON.stringify({ documentRemId: source.documentRemId, scanned })),
+        const scan = await scanCommandSource(
+          remnote,
+          source,
+          excluded,
+          (scanned) =>
+            console.log(JSON.stringify({ documentRemId: source.documentRemId, scanned })),
+          false,
+          pendingOnly,
         );
         const pendingGroups = scan.pendingGroups.filter(
           (group) => !selected || group.some((task) => selected.has(task.taskRemId)),
@@ -773,9 +803,8 @@ async function runUnlocked(
         pending.delete(task.taskRemId);
       }
     }
-    const deadline = options.queueOnly
-      ? Infinity
-      : Date.now() + (config.desktopDispatch ? 1 : config.waitMinutes) * 60_000;
+    const singlePass = Boolean(options.queueOnly || config.desktopDispatch);
+    const deadline = singlePass ? Infinity : Date.now() + config.waitMinutes * 60_000;
     let lastProgress = 0;
     while (pending.size && Date.now() < deadline) {
       for (const [remId, task] of pending) {
@@ -851,7 +880,7 @@ async function runUnlocked(
         );
         lastProgress = Date.now();
       }
-      if (options.queueOnly) break;
+      if (singlePass) break;
       if (pending.size) await new Promise((resolve) => setTimeout(resolve, 5_000));
     }
     // A desktop receipt may arrive after this process's wait window. Preserve
@@ -906,7 +935,12 @@ async function main(): Promise<void> {
   }
   process.env.WAKEWIRE_HOME = config.wakewireHome;
   if (["catalog", "buckets", "promote"].includes(command ?? "")) {
-    const release = command === "catalog" ? () => {} : commandLock(configFile);
+    const release =
+      command === "catalog"
+        ? () => {}
+        : command === "promote"
+          ? await waitForCommandLock(configFile)
+          : commandLock(configFile);
     const remnote = new RemNoteMcp();
     try {
       await remnote.connect(config.mcpUrl, config.expectedKbId, config.mcpBearerTokenFile);

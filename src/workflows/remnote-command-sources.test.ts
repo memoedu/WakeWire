@@ -60,6 +60,28 @@ function fixture(extra: RemNode[] = []): RemNoteReader {
 }
 
 describe("shared RemNote command sources", () => {
+  it("reads only the selected pending bucket for immediate sends while scheduled scans retain nested markers", async () => {
+    const reader = fixture([
+      { remId: "sent", title: "已开始", parentRemId: "doc" },
+      { remId: "followup", title: "%后续任务", parentRemId: "sent" },
+      { remId: "pending", title: "待发送", parentRemId: "doc" },
+      { remId: "new", title: "新任务", parentRemId: "pending" },
+    ]);
+    const children = vi.spyOn(reader, "children");
+    const source = CommandSourceSchema.parse({ documentRemId: "doc", title: "项目" });
+    const immediate = await scanCommandSource(
+      reader,
+      source,
+      new Set(["other"]),
+      undefined,
+      false,
+      true,
+    );
+    expect(immediate.tasks.map((t) => t.taskRemId)).toEqual(["new"]);
+    expect(children.mock.calls.some(([id]) => id === "sent")).toBe(false);
+    const scheduled = await scanCommandSource(reader, source, new Set(["other"]));
+    expect(scheduled.tasks.some((t) => t.taskRemId === "followup")).toBe(true);
+  });
   it("keeps the queue out of normal scans and exports only its physical head", async () => {
     const first = { remId: "first", title: "第一条", parentRemId: "queue" };
     const blank = { remId: "blank", title: "", parentRemId: "queue" };
