@@ -523,7 +523,9 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
     parser.feed(native_html(nodes[0]["richText"], nodes[0].get("inlineRefs", [])) if "richText" in nodes[0] else md.renderInline(root_text))
     title = "".join(parser.parts)
     if "richText" in nodes[0]:
-        title = re.sub(r"^\s*%(?!%)\s?", "", title, count=1)
+        title = re.sub(r"^\s*%{1,2}(?!%)\s?", "", title, count=1)
+    if nodes[0].get("publicationDraft"):
+        title = title.rstrip() + " (draft)" if title.strip() else ""
     if not title.strip() or len(title) > 100:
         raise ValueError("article_title_length")
     def tagged(node):

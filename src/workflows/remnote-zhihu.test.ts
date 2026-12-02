@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { RemNode, RemNoteReader } from "./remnote-todo.js";
+import type { RemNode } from "./remnote-todo.js";
 import { RemNoteMcp } from "./remnote-todo-cli.js";
 import {
   type ArticlePublisher,
@@ -32,7 +32,7 @@ function fixture() {
     ["two", { remId: "two", title: "%second", parentRemId: "doc" }],
     ["child2", { remId: "child2", title: "second detail", parentRemId: "two" }],
   ]);
-  const remnote: RemNoteReader = {
+  const remnote: ArticleReader = {
     async read(id) {
       const node = nodes.get(id);
       if (!node) throw new Error("not found");
@@ -69,7 +69,8 @@ function fixture() {
         .slice(1)
         .map((n) => n.text)
         .join("");
-      return { title: rows[0]?.text ?? "", html: `<p>${text}</p>`, text, format: "[]" };
+      const title = (rows[0]?.text ?? "") + (rows[0]?.publicationDraft ? " (draft)" : "");
+      return { title, html: `<p>${text}</p>`, text, format: "[]" };
     },
     async check() {
       return { id: "account", name: "author", urlToken: "author", columnId: "col" };
@@ -387,7 +388,7 @@ describe("RemNote to Zhihu publishing", () => {
       { id: "external", add: [], remove: ["doc"] },
     ]);
   });
-  it("requires both the exact source tag and a single percent marker", async () => {
+  it("requires both the exact source tag and a publication marker", async () => {
     const f = taggedFixture();
     const root = f.nodes.get("external") as ArticleRem;
     root.title = "External title";
@@ -401,8 +402,13 @@ describe("RemNote to Zhihu publishing", () => {
     ];
     expect((await scanArticles(f.remnote, "doc", "published")).sources).toHaveLength(0);
     root.tags = [{ tagRemId: "doc", name: "Article Source" }];
-    root.title = "%%Paused";
-    expect((await scanArticles(f.remnote, "doc", "published")).sources).toHaveLength(0);
+    root.title = "%%External title";
+    expect((await scanArticles(f.remnote, "doc", "published")).sources).toHaveLength(1);
+    const result = await runArticles(f.options);
+    expect(result).toMatchObject({ published: 1, archived: 1 });
+    expect(f.state.receipts[0]?.title).toBe("External title (draft)");
+    expect(f.nodes.get(root.parentRemId as string)?.title).toBe("撰写中");
+    expect(root.title).toBe("External title");
   });
   it("ignores an unmarked query portal while still blocking a marked portal", async () => {
     const f = taggedFixture();
@@ -612,10 +618,45 @@ describe("RemNote to Zhihu publishing", () => {
       expect(root.tags.some((tag) => tag.tagRemId === "ai-tag")).toBe(true);
     }
   });
-  it("treats double percent as a disabled subtree", async () => {
+  it("publishes a double percent draft and exposes its marked original only for promotion", async () => {
     const f = fixture();
-    (f.nodes.get("one") as RemNode).title = "%%hold";
-    expect((await scanArticles(f.remnote, "doc")).sources.map((s) => s.remId)).toEqual(["two"]);
+    const root = f.nodes.get("one") as RemNode;
+    root.title = "%%first";
+    (f.nodes.get("two") as RemNode).title = "%%%ignored";
+    expect((await scanArticles(f.remnote, "doc")).sources.map((s) => s.remId)).toEqual(["one"]);
+    expect(await runArticles(f.options)).toMatchObject({ published: 1, archived: 1 });
+    expect(f.state.receipts[0]?.title).toBe("first (draft)");
+    expect(root.title).toBe("first");
+    expect(f.nodes.get(root.parentRemId as string)).toMatchObject({
+      title: "撰写中",
+      parentRemId: "doc",
+    });
+    expect(f.nodes.get("child")?.parentRemId).toBe("one");
+    root.title = "%first";
+    const scan = await scanArticles(f.remnote, "doc");
+    expect(scan.sources).toEqual([]);
+    expect(scan.promotions.map((s) => s.remId)).toEqual(["one"]);
+  });
+  it("skips a red node and its unread descendants while preserving the parent and sibling", async () => {
+    const f = fixture();
+    f.nodes.set("red", { remId: "red", title: "black and red", parentRemId: "child", media: [{}] });
+    f.nodes.set("hidden", { remId: "hidden", title: "must not be read", parentRemId: "red" });
+    f.nodes.set("normal", { remId: "normal", title: " more text", parentRemId: "child" });
+    f.remnote.richText = async (id) => {
+      if (id === "hidden") throw new Error("red descendants must not be read");
+      if (id === "red") return null;
+      return [{ text: f.nodes.get(id)?.title }];
+    };
+    const source = await snapshotArticle(f.remnote, "one");
+    expect(source.omittedRedRemIds).toEqual(["red"]);
+    expect(source.nodes.map(({ remId, depth }) => [remId, depth])).toEqual([
+      ["one", 0],
+      ["child", 1],
+      ["normal", 2],
+    ]);
+    expect(await runArticles(f.options)).toMatchObject({ published: 1, archived: 1 });
+    expect(f.state.receipts[0]?.text).toBe("detail text more text");
+    expect(f.nodes.get("hidden")?.parentRemId).toBe("red");
   });
   it("blocks media and unresolved references instead of silently omitting them", async () => {
     const f = fixture();

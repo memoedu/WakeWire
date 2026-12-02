@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
 import {ArticleRemNoteMcp,ZhihuPublisher} from '../dist/workflows/remnote-zhihu-cli.js';
-import {snapshotArticle,scanArticles,validateArticle,nextPublicationSlot} from '../dist/workflows/remnote-zhihu.js';
+import {snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
 import {auditArticles,articleFeedback} from '../dist/workflows/remnote-zhihu-review.js';
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{out:{type:'string'},bindings:{type:'string'},apply:{type:'boolean',default:false}}});
@@ -39,14 +39,16 @@ try{
  state=read(stateFile);sync=fs.existsSync(syncFile)?read(syncFile):{version:1,articles:{},drafts:{}};
  await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);
  if(action==='pull'){
-  const receipts=state.receipts.filter(r=>r.stage==='archived');assert(receipts.length,'No completed mapped publications');
+  const receipts=state.receipts.filter(r=>r.stage==='archived'&&!isPublicationDraft(r.source));assert(receipts.length,'No completed mapped publications');
   const articles=await helper({action:'read-published',ids:receipts.map(r=>r.articleId)});
   const captures=[],plans=[];
   for(const receipt of receipts){
    const article=articles.find(a=>String(a.id)===receipt.articleId);assert(article);
    const source=await snapshotArticle(reader,receipt.source.remId,Boolean(receipt.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    const baseline=sync.articles[receipt.articleId]?.sourceBaseline??receipt.source;
-   const plan=await helper({action:'plan',source,baseline,article});plans.push(plan);captures.push({articleId:receipt.articleId,source,article});
+   const plan=await helper({action:'plan',source,baseline,article});
+   if(source.omittedRedRemIds||baseline.omittedRedRemIds)assert(plan.changes.every(row=>row.oldId&&!row.parentChanged),'sync_red_filter_structure_requires_review');
+   plans.push(plan);captures.push({articleId:receipt.articleId,source,article});
   }
   capture('pull-plan.json',plans);capture('capture.json',captures);
   if(!values.apply){console.log(JSON.stringify({status:'sync-plan',articles:plans.length,changes:plans.flatMap(p=>p.changes).length,published:0}));}

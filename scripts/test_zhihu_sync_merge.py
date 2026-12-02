@@ -61,6 +61,11 @@ class MergeTests(unittest.TestCase):
         r=fixture();local_edit(r,'a','Attention has a substantial opportunity cost.')
         r['article']['content']=r['article']['content'].replace('<li>The stopping rule','<ul><li>The stopping rule').replace('</li></ul>','</li></ul></ul>')
         self.assertEqual(main(r)['direction'],'conflict')
+    def test_red_omission_is_outgoing_and_protects_simultaneous_remote_edits(self):
+        r=fixture();node=r['source']['nodes'].pop();r['source']['omittedRedRemIds']=[node['remId']]
+        self.assertEqual(main(r)['direction'],'local')
+        r['article']['title']='Remote title'
+        self.assertEqual(main(r)['code'],'sync_red_filter_and_remote_edit')
     def test_generated_footer_change_is_not_authored_change(self):
         r=fixture();r['article']['content']=r['article']['content'].replace('day 2','day 20')
         self.assertEqual(main(r)['direction'],'none')

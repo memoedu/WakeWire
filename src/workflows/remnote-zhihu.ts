@@ -1,19 +1,13 @@
 import crypto from "node:crypto";
-import {
-  allChildren,
-  displayStartedTitle,
-  isMarked,
-  losslessTitle,
-  type RemNode,
-  type RemNoteReader,
-} from "./remnote-todo.js";
+import { allChildren, losslessTitle, type RemNode, type RemNoteReader } from "./remnote-todo.js";
 
 export interface ArticleRem extends RemNode {
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
 export interface ArticleReader extends RemNoteReader {
   read(remId: string): Promise<ArticleRem>;
-  richText?(remId: string): Promise<Array<Record<string, unknown>>>;
+  richText?(remId: string): Promise<Array<Record<string, unknown>> | null>;
+  moveFromRoot?(remId: string, parentRemId: string): Promise<void>;
   tagged?(
     tagRemId: string,
     cursor?: string,
@@ -29,6 +23,7 @@ export interface ArticleNode extends ArticleRem {
   depth: number;
   text: string;
   richText?: Array<Record<string, unknown>>;
+  publicationDraft?: true;
 }
 export interface ArticleSource {
   remId: string;
@@ -37,6 +32,7 @@ export interface ArticleSource {
   nodes: ArticleNode[];
   aiGeneratedTagRemId?: string;
   nativeRichText?: boolean;
+  omittedRedRemIds?: string[];
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId: string };
 }
 export interface ArticleReceipt {
@@ -57,6 +53,7 @@ export interface ArticleReceipt {
   columnIds?: string[];
   url?: string;
   archiveIssue?: string;
+  promotionSlot?: string;
 }
 export interface ArticleState {
   receipts: ArticleReceipt[];
@@ -385,9 +382,26 @@ export function seriesTitle(
   return title;
 }
 
+export const WRITING_BUCKET = "撰写中";
+const ARTICLE_MARKER = /^(\s*(?:\*\*|__|~~|\*|_)*)(%{1,2})(?!%)(?=\s*\S)/u;
+
+export function articleMarker(title: string): "%" | "%%" | undefined {
+  return ARTICLE_MARKER.exec(title)?.[2] as "%" | "%%" | undefined;
+}
+
+function clearArticleMarker(title: string): string {
+  return title.replace(ARTICLE_MARKER, "$1");
+}
+
+export function isPublicationDraft(source: ArticleSource): boolean {
+  return source.nodes[0]?.publicationDraft === true;
+}
+
+class RedArticleTitle extends Error {}
+
 function visible(node: RemNode, root: boolean): string {
   let value = root
-    ? displayStartedTitle(node.headline ?? node.title)
+    ? clearArticleMarker(node.headline ?? node.title)
     : (node.headline ?? node.title);
   for (const ref of node.inlineRefs ?? []) {
     value = value
@@ -406,13 +420,14 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
       JSON.stringify(
         nodes.map((n, index) => [
           n.remId,
-          index === 0 ? displayStartedTitle(n.title) : n.title,
+          index === 0 ? clearArticleMarker(n.title) : n.title,
           n.text,
           n.depth,
           n.inlineRefs ?? [],
           n.media ?? [],
           ...(aiGeneratedTagRemId ? [hasTag(n, aiGeneratedTagRemId)] : []),
           ...(n.richText && index > 0 ? [n.richText] : []),
+          ...(n.publicationDraft ? [true] : []),
         ]),
       ),
     )
@@ -425,8 +440,10 @@ export async function snapshotArticle(
   allowRoot = false,
   aiGeneratedTagRemId?: string,
   nativeRichText = Boolean(remnote.richText),
+  publicationDraft?: boolean,
 ): Promise<ArticleSource> {
   const nodes: ArticleNode[] = [];
+  const omittedRedRemIds: string[] = [];
   const seen = new Set<string>();
   const visit = async (id: string, depth: number, parent?: string): Promise<void> => {
     if (seen.has(id)) throw new Error("cycle or duplicate in article subtree");
@@ -434,14 +451,22 @@ export async function snapshotArticle(
     seen.add(id);
     const node = await remnote.read(id);
     if (parent && node.parentRemId !== parent) throw new Error("article subtree moved during scan");
+    const richText = nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
+    if (richText === null) {
+      if (depth === 0) throw new RedArticleTitle("red foreground in article title");
+      omittedRedRemIds.push(id);
+      return;
+    }
     if (node.remType === "portal" || node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title))
       throw new Error("article contains media or portal; manual handling required");
-    const richText = nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
     nodes.push({
       ...node,
       depth,
       text: visible(node, depth === 0),
       ...(richText ? { richText } : {}),
+      ...(depth === 0 && (publicationDraft ?? articleMarker(node.title) === "%%")
+        ? { publicationDraft: true }
+        : {}),
     });
     for (const child of await allChildren(remnote, id)) {
       if (child.parentRemId !== id) throw new Error("nonphysical child in article subtree");
@@ -458,6 +483,7 @@ export async function snapshotArticle(
     nodes,
     ...(aiGeneratedTagRemId ? { aiGeneratedTagRemId } : {}),
     ...(nativeRichText ? { nativeRichText: true } : {}),
+    ...(omittedRedRemIds.length ? { omittedRedRemIds } : {}),
   };
 }
 
@@ -465,7 +491,7 @@ function hasTag(node: ArticleRem, tagRemId: string): boolean {
   return node.tags?.some((tag) => tag.tagRemId === tagRemId) ?? false;
 }
 
-async function sourceSnapshot(
+export async function sourceSnapshot(
   remnote: ArticleReader,
   source: ArticleSource,
 ): Promise<ArticleSource> {
@@ -475,6 +501,7 @@ async function sourceSnapshot(
     Boolean(source.tagTrigger),
     source.aiGeneratedTagRemId,
     Boolean(source.nativeRichText),
+    isPublicationDraft(source),
   );
 }
 
@@ -495,6 +522,7 @@ export async function scanArticles(
   aiGeneratedTagRemId?: string,
 ): Promise<{
   sources: ArticleSource[];
+  promotions: ArticleSource[];
   blocked: string[];
   nodeCount: number;
   taggedCount?: number;
@@ -503,38 +531,42 @@ export async function scanArticles(
   const document = await remnote.read(documentRemId);
   if (document.remType !== "document") throw new Error("configured source is no longer a Document");
   const sources: ArticleSource[] = [];
+  const promotions: ArticleSource[] = [];
   const blocked: string[] = [];
   const seen = new Set<string>();
   let taggedCount = 0;
   let taggedAwaitingMarker = 0;
-  const visit = async (parent: string): Promise<void> => {
-    for (const child of await allChildren(remnote, parent)) {
+  const direct = await allChildren(remnote, documentRemId);
+  const writing = direct.filter((node) => node.title === WRITING_BUCKET);
+  if (writing.length > 1 || writing[0]?.remType === "portal")
+    throw new Error("invalid 撰写中 bucket in the bound Document");
+  const visit = async (parent: string, children: ArticleRem[]): Promise<void> => {
+    for (const child of children) {
       if (seen.has(child.remId) || child.parentRemId !== parent)
         throw new Error("source scan contains duplicate or nonphysical children");
       seen.add(child.remId);
       if (seen.size > 20000) throw new Error("source exceeds safety bounds");
-      if (
-        (parent === documentRemId && child.title.trim() === "已发布") ||
-        /^\s*%%/u.test(child.title)
-      )
-        continue;
+      const marker = articleMarker(child.title);
+      const promoting = parent !== documentRemId;
+      if (!marker || (promoting && marker !== "%")) continue;
       if (child.remType === "portal") {
-        if (isMarked(child.title)) blocked.push(child.remId);
+        blocked.push(child.remId);
         continue;
       }
-      if (isMarked(child.title)) {
-        try {
-          sources.push(await snapshotArticle(remnote, child.remId, false, aiGeneratedTagRemId));
-        } catch {
-          blocked.push(child.remId);
-        }
-        // A marked subtree is one unit, never fall through and publish a nested child.
+      try {
+        const source = await snapshotArticle(remnote, child.remId, false, aiGeneratedTagRemId);
+        if (source.parentRemId !== parent || articleMarker(source.nodes[0]?.title ?? "") !== marker)
+          throw new Error("article source changed during scan");
+        (promoting ? promotions : sources).push(source);
+      } catch (error) {
+        if (!(error instanceof RedArticleTitle)) blocked.push(child.remId);
       }
       // Only direct children are article roots. A percent inside an unmarked
       // article/body is source text, never a second publication entry point.
     }
   };
-  await visit(documentRemId);
+  await visit(documentRemId, direct);
+  if (writing[0]) await visit(writing[0].remId, await allChildren(remnote, writing[0].remId));
   if (publishedTagRemId) {
     if (!remnote.tagged || !remnote.updateTags)
       throw new Error("tag source capabilities are unavailable");
@@ -560,7 +592,9 @@ export async function scanArticles(
       [...tagged.values()]
         .filter(
           (node) =>
-            isMarked(node.title) && hasTag(node, documentRemId) && !hasTag(node, publishedTagRemId),
+            articleMarker(node.title) &&
+            hasTag(node, documentRemId) &&
+            !hasTag(node, publishedTagRemId),
         )
         .map((node) => node.remId),
     );
@@ -569,8 +603,7 @@ export async function scanArticles(
       (node) =>
         hasTag(node, documentRemId) &&
         !hasTag(node, publishedTagRemId) &&
-        !isMarked(node.title) &&
-        !/^\s*%%/u.test(node.title),
+        !articleMarker(node.title),
     ).length;
     for (const id of [...eligible].sort()) {
       try {
@@ -587,7 +620,7 @@ export async function scanArticles(
             throw new Error("invalid source ancestry");
           ancestors.add(parent);
           const node = await remnote.read(parent);
-          if (/^\s*%%/u.test(node.title)) {
+          if (articleMarker(node.title) === "%%" && !eligible.has(parent)) {
             excluded = true;
             break;
           }
@@ -600,21 +633,22 @@ export async function scanArticles(
           throw new Error("overlapping tag sources");
         const root = source.nodes[0] as ArticleNode;
         if (
-          !isMarked(root.title) ||
+          !articleMarker(root.title) ||
           !hasTag(root, documentRemId) ||
           hasTag(root, publishedTagRemId)
         )
           throw new Error("tag source changed during scan");
         source.tagTrigger = { triggerTagRemId: documentRemId, publishedTagRemId };
         sources.push(source);
-      } catch {
-        blocked.push(id);
+      } catch (error) {
+        if (!(error instanceof RedArticleTitle)) blocked.push(id);
       }
     }
     for (const id of tagged.keys()) seen.add(id);
   }
   return {
     sources,
+    promotions,
     blocked: [...new Set(blocked)],
     nodeCount: seen.size,
     ...(publishedTagRemId ? { taggedCount, taggedAwaitingMarker } : {}),
@@ -696,6 +730,20 @@ export function validateArticle(
     throw new Error("duplicate article content; automatic publication blocked");
 }
 
+export async function ensureArticleBucket(
+  remnote: ArticleReader,
+  documentRemId: string,
+  name: string,
+): Promise<string> {
+  const buckets = (await allChildren(remnote, documentRemId)).filter((n) => n.title === name);
+  if (buckets.length > 1) throw new Error(`multiple ${name} nodes`);
+  const bucketId = buckets[0]?.remId ?? (await remnote.create(documentRemId, name));
+  const bucket = await remnote.read(bucketId);
+  if (bucket.title !== name || bucket.parentRemId !== documentRemId || bucket.remType === "portal")
+    throw new Error("archive bucket readback mismatch");
+  return bucketId;
+}
+
 export async function archiveArticle(
   remnote: ArticleReader,
   documentRemId: string,
@@ -708,10 +756,11 @@ export async function archiveArticle(
     throw new Error("source changed after publication; archive paused");
   const root = current.nodes[0] as ArticleNode;
   const original = source.nodes[0] as ArticleNode;
-  const cleared = displayStartedTitle(original.title);
+  const cleared = clearArticleMarker(original.title);
+  const draft = isPublicationDraft(source);
   if (root.title !== original.title && root.title !== cleared)
     throw new Error("source marker changed");
-  if (source.tagTrigger) {
+  if (source.tagTrigger && !draft) {
     const { triggerTagRemId, publishedTagRemId } = source.tagTrigger;
     if (triggerTagRemId !== documentRemId || !remnote.updateTags)
       throw new Error("external tag route changed");
@@ -726,7 +775,7 @@ export async function archiveArticle(
     const preservesOtherTags = (node: ArticleRem) =>
       otherTags.every((tag) => hasTag(node, tag.tagRemId));
     if (!preservesOtherTags(root)) throw new Error("external source's other tags changed");
-    const title = displayStartedTitle(losslessTitle(original));
+    const title = clearArticleMarker(losslessTitle(original));
     if (!hasTag(root, publishedTagRemId))
       await remnote.updateTags(source.remId, [publishedTagRemId], []);
     const added = await sourceSnapshot(remnote, source);
@@ -761,28 +810,36 @@ export async function archiveArticle(
       throw new Error("external publication completion readback mismatch");
     return;
   }
-  const buckets = (await allChildren(remnote, documentRemId)).filter((n) => n.title === "已发布");
-  if (buckets.length > 1) throw new Error("multiple 已发布 nodes");
-  let bucketId = buckets[0]?.remId;
-  if (!bucketId) {
-    bucketId = await remnote.create(documentRemId, "已发布");
-    const bucket = await remnote.read(bucketId);
-    if (bucket.title !== "已发布" || bucket.parentRemId !== documentRemId)
-      throw new Error("archive bucket readback mismatch");
-  }
-  if (root.parentRemId !== source.parentRemId && root.parentRemId !== bucketId)
+  const bucketId = await ensureArticleBucket(
+    remnote,
+    documentRemId,
+    draft ? WRITING_BUCKET : "已发布",
+  );
+  if (current.parentRemId !== source.parentRemId && current.parentRemId !== bucketId)
     throw new Error("source moved after publication; archive paused");
   // Ensure a lossless marker update is possible before moving the original node.
-  const title = displayStartedTitle(losslessTitle(original));
-  if (root.parentRemId !== bucketId) await remnote.move(source.remId, bucketId, source.parentRemId);
+  const title = clearArticleMarker(losslessTitle(original));
+  const external = source.tagTrigger;
+  if (external && (external.triggerTagRemId !== documentRemId || !remnote.updateTags))
+    throw new Error("external draft tag route changed");
+  if (current.parentRemId !== bucketId) {
+    if (external && !hasTag(root, external.triggerTagRemId))
+      throw new Error("external draft trigger changed before move");
+    if (source.parentRemId) await remnote.move(source.remId, bucketId, source.parentRemId);
+    else if (remnote.moveFromRoot) await remnote.moveFromRoot(source.remId, bucketId);
+    else throw new Error("root move is unavailable");
+  }
   const placed = await sourceSnapshot(remnote, source);
   if (placed.parentRemId !== bucketId || placed.fingerprint !== source.fingerprint)
     throw new Error("archive placement readback mismatch");
+  if (external && hasTag(placed.nodes[0] as ArticleNode, external.triggerTagRemId))
+    await remnote.updateTags?.(source.remId, [], [external.triggerTagRemId]);
   if (placed.nodes[0]?.title === original.title) await remnote.updateTitle(source.remId, title);
   const readback = await sourceSnapshot(remnote, source);
   if (
     readback.parentRemId !== bucketId ||
     readback.nodes[0]?.title !== cleared ||
+    (external && hasTag(readback.nodes[0] as ArticleNode, external.triggerTagRemId)) ||
     readback.fingerprint !== source.fingerprint
   )
     throw new Error("archive final readback mismatch");
@@ -803,6 +860,7 @@ export async function runArticles(options: {
   publishedTagRemId?: string;
   aiGeneratedTagRemId?: string;
   requirePreflight?: boolean;
+  promotionSlotConsumed?: boolean;
 }): Promise<{ status: string; published: number; archived: number; blocked: number }> {
   const { remnote, publisher, documentRemId, accountId, state, save } = options;
   // Verify source identity even if this is an archive-only recovery run.
@@ -862,7 +920,10 @@ export async function runArticles(options: {
     ? `manual:${manual}:${options.now.toISOString()}`
     : publicationSlot(options.now);
   if (!slot) return { status: "outside-window", published: 0, archived, blocked: 0 };
-  if (state.receipts.some((r) => r.slot === slot))
+  if (
+    options.promotionSlotConsumed ||
+    state.receipts.some((r) => r.slot === slot || r.promotionSlot === slot)
+  )
     return { status: "slot-consumed", published: 0, archived, blocked: 0 };
   const scan = await scanArticles(
     remnote,
@@ -968,7 +1029,7 @@ export async function runArticles(options: {
   if (
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId ||
-    !isMarked(fresh.nodes[0]?.title ?? "")
+    articleMarker(fresh.nodes[0]?.title ?? "") !== articleMarker(source.nodes[0]?.title ?? "")
   )
     throw new Error("source changed before publication");
   if (
@@ -1132,6 +1193,7 @@ export async function adoptPublishedArticle(options: {
   if (
     published.id !== articleId ||
     published.authorId !== options.accountId ||
+    (isPublicationDraft(source) && published.title !== prepared.title) ||
     published.text !== prepared.text ||
     published.format !== prepared.format ||
     !verifyArticleColumns(published.columnIds, column) ||
