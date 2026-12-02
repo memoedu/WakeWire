@@ -21,6 +21,17 @@ class LayoutWorkerTests(unittest.TestCase):
     def compute(self):
         return worker.compute_layout(self.nodes, None, None, {}, self.remote)
 
+    def test_public_working_draft_adds_suffix_after_native_title_rendering(self):
+        self.nodes[0].update(text=" Frozen outline", publicationDraft=True,
+                             richText=[{"text": "%"}, {"text": "% Frozen outline", "bold": True}])
+        draft, _ = worker.compute_layout(self.nodes, None, None, {}, None)
+        self.assertEqual(draft["title"], "Frozen outline (draft)")
+        self.nodes[0].pop("publicationDraft")
+        self.nodes[0]["richText"].pop(0)
+        final, _ = worker.compute_layout(self.nodes, None, None, {}, None)
+        self.assertEqual(final["title"], "Frozen outline")
+        self.assertEqual(final["html"], draft["html"])
+
     def test_remote_uses_only_frozen_layout_fields(self):
         def transport(command, *, input, **kwargs):
             self.assertIn("StrictHostKeyChecking=yes", command)

@@ -15,6 +15,8 @@ const marked = z
     u: z.boolean().optional(),
     q: z.boolean().optional(),
     code: z.boolean().optional(),
+    tc: z.union([z.number(), z.string()]).optional(),
+    h: z.union([z.number(), z.string()]).optional(),
     url: z.string().optional(),
     iUrl: z.string().optional(),
   })
@@ -23,6 +25,22 @@ const math = z
   .object({ i: z.literal("x"), text: text.max(4000), block: z.boolean().optional() })
   .strict();
 const reference = z.object({ i: z.literal("q"), _id: z.string().min(1).max(128) }).strict();
+
+export function hasRedForeground(native: unknown[]): boolean {
+  return native.some(
+    (part) =>
+      part &&
+      typeof part === "object" &&
+      "i" in part &&
+      part.i === "m" &&
+      "text" in part &&
+      typeof part.text === "string" &&
+      part.text.length > 0 &&
+      "tc" in part &&
+      (part.tc === 1 ||
+        (typeof part.tc === "string" && /^(?:1|red|#f00|#ff0000)$/iu.test(part.tc))),
+  );
+}
 
 /** Convert known native marks that older rich-text bridges reject. */
 export function markedSnapshotContent(
@@ -35,7 +53,9 @@ export function markedSnapshotContent(
         part &&
         typeof part === "object" &&
         (("u" in part && typeof part.u === "boolean") ||
-          ("code" in part && typeof part.code === "boolean")),
+          ("code" in part && typeof part.code === "boolean") ||
+          "tc" in part ||
+          "h" in part),
     )
   )
     return undefined;

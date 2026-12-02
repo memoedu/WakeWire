@@ -28,7 +28,7 @@ describe("native article marks", () => {
     ]);
   });
   it("does not broaden native support or discard unrecognized marks", () => {
-    for (const extra of [{ h: "red" }, { u: "yes" }, { unknown: true }])
+    for (const extra of [{ h: {} }, { u: "yes" }, { unknown: true }])
       expect(() =>
         markedSnapshotContent(
           [
@@ -87,6 +87,16 @@ describe("native article marks", () => {
       { text: "%", code: true },
       { text: " ordinary source text" },
     ]);
+  });
+  it("omits mixed foreground red and keeps red background and other foreground colors", async () => {
+    const r = new Reader();
+    r.native = ["black ", { i: "m", text: "red", tc: 1, b: true }];
+    expect(await r.richText("node")).toBeNull();
+    r.native = [
+      { i: "m", text: "highlight", h: 1 },
+      { i: "m", text: "blue", tc: 6, b: true },
+    ];
+    expect(await r.richText("node")).toEqual([{ text: "highlight" }, { text: "blue", bold: true }]);
   });
   it("retains the normal read path and refuses an unrelated failure or wrong identity", async () => {
     const r = new Reader();

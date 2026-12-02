@@ -11,7 +11,12 @@ def reconcile(request,project,body):
     before=request['baselineArticle']
     baseline={n['remId']:n for n in base['nodes']};actual={n['remId']:n for n in local['nodes']}
     def conflict(code,ids=None):return {'direction':'conflict','code':code,'nodeIds':ids or []}
-    missing=sorted(set(baseline)-set(actual))
+    red=set(local.get('omittedRedRemIds',[]))
+    # Physical removals still require review. The reader explicitly identifies each red subtree root.
+    for node in base['nodes']:
+        if node.get('parentRemId') in red:
+            red.add(node['remId'])
+    missing=sorted(set(baseline)-set(actual)-red)
     if missing:return conflict('sync_source_deletion_requires_review',missing)
     changed={rid for rid,n in actual.items() if rid not in baseline or atom(n,rid==local['remId'],local.get('aiGeneratedTagRemId'))!=atom(baseline[rid],rid==base['remId'],base.get('aiGeneratedTagRemId'))}
     shape=lambda source:[(n['remId'],n.get('parentRemId') if n['depth'] else None,n['depth']) for n in source['nodes']]
@@ -19,8 +24,11 @@ def reconcile(request,project,body):
     old_html,_=body(before);html,_=body(remote)
     remote_changed=before['title']!=remote['title'] or normalize(old_html)!=normalize(html) or format_structure(old_html)!=format_structure(html)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
+    if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')
     try:remote_plan=project(base,remote)
     except ValueError as error:return conflict(str(error))
+    if (base.get('omittedRedRemIds') or red) and any(not row['oldId'] or row['parentChanged'] for row in remote_plan['changes']):
+        return conflict('sync_red_filter_structure_requires_review')
     _,old_gaps=rows_from_html(old_html)
     if not remote_plan['changes'] and old_gaps!=remote_plan['remoteGaps']:
         return conflict('sync_blank_structure_requires_review')

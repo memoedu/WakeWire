@@ -13,6 +13,8 @@ import {
   type ArticleState,
   adoptPublishedArticle,
   type CloudDraft,
+  ensureArticleBucket,
+  isPublicationDraft,
   type MentionBinding,
   nextPublicationSlot,
   publicationSlot,
@@ -22,8 +24,9 @@ import {
   type SeriesStats,
   saveReviewDraft,
   scanArticles,
+  WRITING_BUCKET,
 } from "./remnote-zhihu.js";
-import { markedSnapshotContent } from "./remnote-zhihu-native.js";
+import { hasRedForeground, markedSnapshotContent } from "./remnote-zhihu-native.js";
 import {
   archivePreparedArticles,
   preparedPublicationSummary,
@@ -126,11 +129,13 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         throw new Error("RemNote knowledge base changed; source library is not connected");
     }
   }
-  async richText(remId: string): Promise<Array<Record<string, unknown>>> {
+  async richText(remId: string): Promise<Array<Record<string, unknown>> | null> {
     let raw: unknown;
     try {
       raw = await this.call("personalwebsite_richtext", { remId, preserveReferences: true });
     } catch (error) {
+      // The normalized MCP tool rejects native color marks. Read the raw SDK runs
+      // before attempting format conversion so a red span can omit its whole node.
       const snapshot = z
         .object({
           complete: z.literal(true),
@@ -140,7 +145,10 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
               inlineRefs: z
                 .array(z.object({ targetRemId: z.string(), text: z.string() }))
                 .optional(),
-              nativeSnapshot: z.object({ text: z.array(z.unknown()) }),
+              nativeSnapshot: z.object({
+                text: z.array(z.unknown()),
+                backText: z.array(z.unknown()).nullish(),
+              }),
             }),
           ),
         })
@@ -148,6 +156,11 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
       const node = snapshot.nodes[0];
       if (snapshot.nodes.length !== 1 || node?.remId !== remId)
         throw new Error("native rich text identity changed");
+      if (
+        hasRedForeground(node.nativeSnapshot.text) ||
+        hasRedForeground(node.nativeSnapshot.backText ?? [])
+      )
+        return null;
       const content = markedSnapshotContent(node.nativeSnapshot.text, node.inlineRefs ?? []);
       if (!content) throw error;
       return content;
@@ -195,6 +208,20 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
     removeTagRemIds: string[],
   ): Promise<void> {
     await this.call("remnote_update_tags", { remId, addTagRemIds, removeTagRemIds });
+  }
+  async moveFromRoot(remId: string, parentRemId: string): Promise<void> {
+    const args = { remId, newParentRemId: parentRemId, position: "last" };
+    const schema = z.object({
+      remId: z.string(),
+      newParentRemId: z.string(),
+      oldParentRemId: z.string().optional(),
+    });
+    const before = schema.parse(await this.call("remnote_move_note", { ...args, dryRun: true }));
+    if (before.remId !== remId || before.newParentRemId !== parentRemId || before.oldParentRemId)
+      throw new Error("external draft root placement changed");
+    const moved = schema.parse(await this.call("remnote_move_note", { ...args, dryRun: false }));
+    if (moved.remId !== remId || moved.newParentRemId !== parentRemId || moved.oldParentRemId)
+      throw new Error("external draft root move readback mismatch");
   }
 }
 
@@ -384,6 +411,7 @@ async function controlledHook(
   checked?: number;
   synchronized?: number;
   revisions?: number;
+  promotionSlotConsumed?: boolean;
   updates?: Array<{ id: string; title: string; url: string; kind: string }>;
 }> {
   try {
@@ -566,12 +594,13 @@ async function main(): Promise<void> {
       "adopt",
       "draft",
       "approve-draft",
+      "init-writing",
     ].includes(action) ||
     !configFile ||
     !path.isAbsolute(configFile)
   )
     throw new Error(
-      "usage: remnote-zhihu-cli.js check|scan|preview|run|tick|audit|publish-now|adopt|draft|approve-draft <absolute-config.json> [sourceRemId articleId]",
+      "usage: remnote-zhihu-cli.js check|scan|preview|run|tick|audit|publish-now|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
     );
   const config = Config.parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
   for (const target of [config.python, config.cookieSnapshot])
@@ -589,6 +618,7 @@ async function main(): Promise<void> {
     "adopt",
     "draft",
     "approve-draft",
+    "init-writing",
   ].includes(action)
     ? lock(path.join(home, "run.lock"))
     : () => {};
@@ -612,6 +642,22 @@ async function main(): Promise<void> {
     if (["run", "tick", "audit", "publish-now", "adopt", "draft", "approve-draft"].includes(action))
       activeState = readState(path.join(home, "state.json"));
     if (!preparedPublication && action !== "approve-draft") await reader();
+    if (action === "init-writing") {
+      const document = await remnote.read(config.documentRemId);
+      if (document.remType !== "document") throw new Error("source Document changed");
+      if (config.publishedTagRemId) {
+        const published = await remnote.read(config.publishedTagRemId);
+        if (
+          published.title !== "已发布" ||
+          published.parentRemId !== config.documentRemId ||
+          published.remType === "portal"
+        )
+          throw new Error("published sibling does not belong to the source Document");
+      }
+      await ensureArticleBucket(remnote, config.documentRemId, WRITING_BUCKET);
+      console.log(JSON.stringify({ status: "writing-bucket-verified" }));
+      return;
+    }
     const diagramMode =
       action === "preview"
         ? "local"
@@ -625,6 +671,10 @@ async function main(): Promise<void> {
       const stateFile = path.join(home, "state.json");
       const state = activeState as ArticleState;
       activeState = state;
+      const mayPromote = state.receipts.some(
+        (receipt) => isPublicationDraft(receipt.source) || receipt.promotionSlot,
+      );
+      const revisionWorkflow = config.controlledSync || mayPromote;
       const shared = {
         remnote,
         publisher,
@@ -640,13 +690,14 @@ async function main(): Promise<void> {
       if (config.controlledSync && !fs.existsSync(stateFile)) shared.save();
       if (preparedPublication) {
         const revision =
-          config.controlledSync && action !== "publish-now"
+          revisionWorkflow && action !== "publish-now"
             ? await controlledHook("publish", configFile, state, publicationSlot(new Date()))
             : {};
         const result = await publishPreparedArticles({
           ...shared,
           now,
           currentTime: () => new Date(),
+          ...(revision.promotionSlotConsumed ? { promotionSlotConsumed: true } : {}),
           ...(action === "publish-now" ? { manualSourceRemId: sourceRemId as string } : {}),
           ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
         });
@@ -691,11 +742,9 @@ async function main(): Promise<void> {
       }
       const audit = action === "audit" || (action === "tick" && !publicationSlot(now));
       if (audit) {
-        if (!config.seriesStartDate && !config.columnRouting)
-          throw new Error("series start date is required for review");
         const recovered = await archivePreparedArticles({ ...shared, reader });
         const slot = reviewSlot(now) ?? nextPublicationSlot(now);
-        const synchronization = config.controlledSync
+        const synchronization = revisionWorkflow
           ? await controlledHook("audit", configFile, state, slot)
           : undefined;
         const result = await auditArticles({
@@ -768,28 +817,38 @@ async function main(): Promise<void> {
         );
         return;
       }
+      const slot = publicationSlot(new Date());
+      const revision =
+        mayPromote && slot ? await controlledHook("publish", configFile, state, slot) : {};
       const result = await runArticles({
         ...shared,
         now: new Date(),
         currentTime: () => new Date(),
+        ...(revision.promotionSlotConsumed ? { promotionSlotConsumed: true } : {}),
         ...(action === "publish-now" ? { manualSourceRemId: sourceRemId as string } : {}),
         ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
       });
       const finishedAt = new Date().toISOString();
-      const feedback = articleFeedback(state, new Date(), "publish", publicationSlot(new Date()));
+      const feedback = articleFeedback(state, new Date(), "publish", slot);
+      const reported = revision.updated
+        ? { ...result, status: "published", updated: revision.updated }
+        : result;
       atomicJson(path.join(home, "last-run.json"), {
         at: finishedAt,
         finishedAt,
-        ...result,
+        ...reported,
         issues: feedback.issues,
         summary: feedback.issues
           ? `仍有 ${feedback.issues} 项审核问题待处理。`
-          : result.published
+          : result.published || revision.updated
             ? "文章已发布并完成归档核验。"
             : "本次未发布新文章。",
-        feedback,
+        feedback: {
+          ...feedback,
+          ...(revision.updates?.length ? { publications: revision.updates } : {}),
+        },
       });
-      console.log(JSON.stringify(result));
+      console.log(JSON.stringify(reported));
       return;
     }
     const scan = await scanArticles(
@@ -802,6 +861,8 @@ async function main(): Promise<void> {
       ready: true,
       scanned: scan.nodeCount,
       pending: scan.sources.length,
+      workingDraftPending: scan.sources.filter(isPublicationDraft).length,
+      promotionPending: scan.promotions.length,
       externalPending: scan.sources.filter((source) => source.tagTrigger).length,
       ...(config.publishedTagRemId
         ? { tagged: scan.taggedCount, taggedAwaitingMarker: scan.taggedAwaitingMarker }
@@ -817,7 +878,9 @@ async function main(): Promise<void> {
       result.account = { name: account.name, urlToken: account.urlToken };
       result.columnId = account.columnId;
     }
-    const source = scan.sources.find((item) => !sourceRemId || item.remId === sourceRemId);
+    const source = [...scan.sources, ...scan.promotions].find(
+      (item) => !sourceRemId || item.remId === sourceRemId,
+    );
     if (action === "preview" && sourceRemId && !source)
       throw new Error("no eligible marked source for preview");
     if (action === "preview" && source) {

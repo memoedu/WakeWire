@@ -4,7 +4,7 @@
 
 配置可选的 `layoutWorker` 后，原准备流程通过 SSH 将冻结节点、排版时间、AI 标签和已确定的配图标记交给计算机生成标题、正文、HTML 与层级。配置中的 `host` 为已核对主机密钥的 SSH 别名，`python` 与 `script` 为远端 Python 和本仓库 `scripts/zhihu_layout_worker.py` 的绝对路径。两端使用相同的排版源码、`markdown-it-py` 和 `mdurl` 版本。回读核对输入、排版程序和结果摘要，预览的 `layoutExecution.mode` 记录 `ssh` 或 `local-fallback`。计算机离线或版本不一致时，原进程在本地重算这一步。身份查询、配图上传、人工审核和正式提交继续使用原账号和原账本。
 
-「每日知乎短文」和「知乎文章」沿用同一发布程序，各用一个 Windows 任务、配置目录、锁和回执。同一正式时段每条队列各最多发布一篇。文内直属节点用 `%` 标记，文外节点同时加对应文档标签和 `%`。两条队列均保留首次发布时间，「知乎文章」省略篇号和天数。
+「每日知乎短文」和「知乎文章」沿用同一发布程序，各用一个 Windows 任务、配置目录、锁和回执。同一正式时段每条队列各最多处理一篇新稿发布或草稿转正。文内直属节点用 `%` 或 `%%` 标记，文外节点同时加对应文档标签。两条队列均保留首次发布时间，「知乎文章」省略篇号和天数。
 
 「知乎文章」配置使用 `"columnRouting": "tags"`、`"requirePreflight": true` 和本队列自己的 `publishedTagRemId`，省略 `columnId`、`seriesStartDate`。发布前按节点直接标签的全文匹配知乎账号的专栏列表，核验匹配专栏的身份、名称和管理权限。多个标签分别与不同专栏同名时，这些专栏会随同一篇文章提交。没有匹配的标签时，文章发表在个人账号下。审核冻结专栏 ID，正式提交前用冻结原稿重新核对匹配结果，公开回读确认完整的目标专栏集合后才归档。短文仍按固定专栏配置。
 
@@ -12,11 +12,16 @@
 
 Windows 注册器用现有 `pythonw.exe` 和 DeveloperGovernance 的 `run-hidden.pyw` 启动 PowerShell。更新现役任务时可指定准确的 `-TaskName`、`-Config`、`-RuntimeRoot` 和 `-Pythonw`，并使用 `-UpdateActionOnly` 保留原时段、启用状态与发布账本。任务结果继续使用原脚本退出码。
 
-将配置指定的 RemNote Document 直属第一层母节点中行首单个 `%` 标记的节点及其完整物理子树发布为一篇知乎文章。标记母节点自身的可见文字作为文章标题，其下完整物理子树作为正文。用固定 Rem ID 绑定真实 Document，同一 Document 改名不改变发布范围，也不匹配同名普通节点。按直属母节点顺序处理，不进入未标记母节点内部查找 `%`，正文中以 `%` 开头的节点保留为正文，不作为独立稿件。不附带父项或兄弟项，不摘要、改写或添加话题。母节点 `%%` 暂停该稿件；「已发布」子树完全排除。
+按直属节点顺序，将配置指定的 RemNote Document 中行首为 `%` 或 `%%` 的节点纳入队列。节点可见文字作为标题，其物理子树用于生成正文。用固定 Rem ID 绑定 Document，改名时保留绑定。正文里的百分号保留为正文，三个及以上连续百分号不入队，「已发布」不参与新稿扫描。
 
-配置 `publishedTagRemId` 后，同一次扫描还会按该 Document 的精确 Rem ID 查询直接使用它作 tag 的节点。外部母节点必须同时具有这个 tag 和行首单个 `%`；只有 tag 时保留为待写内容，只有 `%` 时不扩展到无关位置。母节点自身作为标题，完整物理子树作为正文；支持其他 Document 内及知识库根级的位置。按原 Document 内容优先、外部节点 ID 稳定排序并入同一队列，共享原时段、锁和去重回执。Document 内的同一节点即使也带 tag，仍只按原 Document 流程处理一次；嵌套就绪来源、截断的 tag 搜索及异常分页会被拦截。
+- `%` 发布正常标题，公开回读成功后清除标记并移入「已发布」。
+- `%%` 公开发布为 `标题 (draft)`，公开回读成功后清除标记，把原节点及其子树移到与「已发布」并列的「撰写中」。这篇文章可通过公开链接访问。部署时可对每条队列执行一次 `init-writing`，幂等创建并核验该节点。
+- 在「撰写中」给这个原节点加 `%`，下一轮审核使用原文章 ID 准备正式版。正式窗口更新原知乎链接和正文，标题去掉 ` (draft)`，保留首次发布时间和专栏。核验公开结果后再清除 RemNote 的 `%` 并移到「已发布」。撤回 `%` 后，下一轮审核取消已准备的转正。转正也占用当期的一篇修订额度。
+- MCP 原生富文本前景色为红色时，整段及其后代从发布稿中省略，母节点与其他分支照常排版。标题有红字时整篇跳过。背景高亮不触发过滤。RemNote 归档移动原节点及完整子树，红字段落保留在原稿中。
 
-外部来源成功发布并核验后保留原位置：先添加 `publishedTagRemId` 指向的「已发布」tag 并回读，再移除 Document 的触发 tag 并回读，最后清除 `%` 并再次核对全文、层级、原父节点和其他 tag。两个 tag 均按节点 ID 操作，完成 tag 必须确实是该 Document 直属的「已发布」节点，不按同名 tag 猜测。中断后只继续完成 tag 切换或去标记，不再次发文；原 Document 内来源仍沿用整棵移动归档。
+配置 `publishedTagRemId` 后，同一次扫描还会按该 Document 的精确 Rem ID 查询直接使用它作 tag 的节点。外部母节点必须同时具有这个 tag 和行首 `%` 或 `%%`。支持其他 Document 内及知识库根级的位置，按本 Document 内容优先、外部节点 ID 稳定排序并入同一队列，共享原时段、锁和去重回执。Document 内的同一节点即使也带 tag，仍只处理一次。扫描会拦截嵌套就绪来源、截断的 tag 搜索及异常分页。
+
+外部 `%` 来源公开回读后保留原位置。先添加 `publishedTagRemId` 指向的「已发布」标签并回读，再依据 Document ID 移除触发标签和清除 `%`。外部 `%%` 来源公开回读后移动到「撰写中」，移除触发标签并清除标记，其他标签保留。中断后按已有公开回执继续完成归档。
 
 ## 发布与恢复
 
@@ -116,6 +121,7 @@ python -m venv <runtime-directory>
 ```powershell
 node dist/workflows/remnote-zhihu-cli.js check <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js scan <absolute-config.json>
+node dist/workflows/remnote-zhihu-cli.js init-writing <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js preview <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js draft <absolute-config.json> <source-rem-id>
 node dist/workflows/remnote-zhihu-cli.js draft <absolute-config.json> <source-rem-id> --new-version

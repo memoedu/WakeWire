@@ -93,6 +93,34 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(o.sync.articles['123'].sourceBaseline.fingerprint).toBe(o.sync.revisions['123'].source.fingerprint);
   expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(1);
  });
+ it('promotes a marked writing draft on the original URL and fences the slot until archive',async()=>{
+  const o=await fixture();const receipt=o.state.receipts[0];
+  receipt.source.nodes[0].publicationDraft=true;
+  receipt.title+=' (draft)';o.remote.title=receipt.title;
+  o.sync.articles['123'].publishedSnapshot.title=receipt.title;
+  const model=o.publisher.syncModel;
+  o.publisher.syncModel=async(action,args)=>action==='view'?{...await model(action,args),title:args.article.title}:model(action,args);
+  o.nodes.set('writing',{remId:'writing',title:'撰写中',parentRemId:'doc'});
+  o.nodes.get('root').parentRemId='writing';
+  expect((await auditControlled(o)).revisions).toBe(0);
+  o.nodes.get('root').title='%Original title';
+  expect((await auditControlled(o)).revisions).toBe(1);
+  expect(o.sync.revisions['123']).toMatchObject({promotion:true,prepared:{title:'Original title'}});
+  o.nodes.get('root').title='Original title';
+  await auditControlled(o);expect(o.sync.revisions['123'].stage).toBe('cancelled');
+  expect((await publishControlled(o)).updated).toBe(0);
+  o.nodes.get('root').title='%Original title';
+  expect(await auditControlled(o)).toMatchObject({revisions:1,issues:0});
+  expect(o.state.syncFeedback.articles[0]).toMatchObject({status:'revision-approved'});
+  expect(await publishControlled(o)).toMatchObject({updated:1,promotionSlotConsumed:true});
+  expect(receipt).toMatchObject({articleId:'123',title:'Original title',stage:'verified',promotionSlot:o.slot});
+  expect(o.nodes.get('root').parentRemId).toBe('writing');
+  o.reader.move=async(id,parent,expected)=>{expect(o.nodes.get(id).parentRemId).toBe(expected);o.nodes.get(id).parentRemId=parent;};
+  o.reader.updateTitle=async(id,title)=>{o.nodes.get(id).title=title;};
+  await runtime.archiveArticle(o.reader,'doc',receipt);
+  expect(o.nodes.get('root')).toMatchObject({title:'Original title',parentRemId:'done'});
+  expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(1);
+ });
  it.each([[],['col','secondary']].map(ids=>({ids})))('keeps the article queue column set $ids during revision',async({ids})=>{
   const o=await fixture();delete o.cfg.columnId;
   o.state.receipts[0].columnIds=ids;o.state.receipts[0].columnId=ids[0]??'';

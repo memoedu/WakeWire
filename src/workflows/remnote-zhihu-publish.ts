@@ -93,6 +93,7 @@ export async function publishPreparedArticles(options: {
   now: Date;
   currentTime?: () => Date;
   manualSourceRemId?: string;
+  promotionSlotConsumed?: boolean;
   seriesStartDate?: string;
 }): Promise<PreparedPublicationResult> {
   const { publisher, state, save } = options;
@@ -114,7 +115,12 @@ export async function publishPreparedArticles(options: {
     ? `manual:${manual}:${options.now.toISOString()}`
     : publicationSlot(options.now);
   if (!slot) return result("outside-window");
-  if (!manual && state.receipts.some((r) => r.slot === slot)) return result("slot-consumed");
+  if (
+    !manual &&
+    (options.promotionSlotConsumed ||
+      state.receipts.some((r) => r.slot === slot || r.promotionSlot === slot))
+  )
+    return result("slot-consumed");
   const completed = new Set(state.receipts.map((r) => r.source.remId));
   if (manual && completed.has(manual)) return result("slot-consumed");
   const candidates = (state.drafts ?? []).filter(
@@ -145,7 +151,7 @@ export async function publishPreparedArticles(options: {
         (r) =>
           state.receipts.some(
             (receipt) =>
-              receipt.slot === r.slot &&
+              (receipt.slot === r.slot || receipt.promotionSlot === r.slot) &&
               receipt.source.remId !== r.sourceRemId &&
               ["verified", "archived"].includes(receipt.stage),
           ) &&
@@ -232,6 +238,7 @@ export async function publishPreparedArticles(options: {
   validateArticle(source, prepared, state);
   const pending = await publisher.prepare(source.nodes, "待发布", draft.seriesLabel);
   if (
+    pending.title !== draft.title ||
     pending.text !== draft.text ||
     pending.format !== draft.format ||
     (draft.tableOfContents !== undefined && pending.tableOfContents !== draft.tableOfContents) ||
