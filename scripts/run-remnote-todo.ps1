@@ -18,9 +18,13 @@ foreach ($file in $configs) {
         $fullPath = (Resolve-Path -LiteralPath $file -ErrorAction Stop).ProviderPath
         if (!$seen.Add($fullPath)) { continue }
         $settings = Get-Content -LiteralPath $fullPath -Raw | ConvertFrom-Json
-        if ($seen.Count -gt 1 -and (!$settings.maintenanceOnly -or !$settings.expectedKbId -or
-                !$settings.maintenanceDocumentsFile -or !$visitedKbs.Add($settings.expectedKbId))) {
-            throw 'Additional scheduled sources require a distinct, bound maintenance knowledge base.'
+        if ($seen.Count -gt 1) {
+            $macCommandInbox = $settings.desktopDispatch.sourceHost -ceq 'mac' -and
+                $settings.documentRemId -is [string] -and ![string]::IsNullOrWhiteSpace($settings.documentRemId)
+            if ((!$settings.maintenanceOnly -and !$macCommandInbox) -or !$settings.expectedKbId -or
+                    !$settings.maintenanceDocumentsFile -or !$visitedKbs.Add($settings.expectedKbId)) {
+                throw 'Additional scheduled sources require a distinct maintenance knowledge base and an explicit Mac binding when scheduled commands are enabled.'
+            }
         }
         $log = Join-Path (Split-Path -Parent $fullPath) 'scheduler.log'
         if ($command -eq 'run' -and $settings.maintenanceConfigFile -and !$settings.maintenanceDocumentsFile) {
