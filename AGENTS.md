@@ -10,3 +10,7 @@
 - Keep credentials, source payloads, native responses, local state and artifacts out of Git. Logs contain method names and process/session metadata only.
 - Validate with npm run typecheck, npm test, npm run lint, npm run build and isolated real adapters. Align source, package, installed files and running daemon.
 - Windows task installation uses scripts/install-windows-service.ps1. Background service restarts are permitted within deployment; do not restart the user's desktop apps.
+
+## 合并前验证
+
+向 `main` 的改动通过 PR 提交。仓库 CI 的 `pr-gate` 汇总 TypeScript、Biome、Vitest、构建及受影响的插件扫描。共享实现和依赖在 Linux/macOS 上执行，平台专属修改只加跑对应平台。 仅在当前候选提交的 GitHub Actions 检查 `pr-gate` 成功、没有冲突或有效的变更请求时合并。更新候选提交后重新验证。

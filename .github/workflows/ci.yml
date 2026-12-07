@@ -6,11 +6,29 @@ on:
   pull_request:
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.select.outputs.test }}
+      systems: ${{ steps.select.outputs.systems }}
+      plugin: ${{ steps.select.outputs.plugin }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/ci/pr_scope.py
+
   test:
+    needs: scope
+    if: needs.scope.outputs.test == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.systems) }}
         node: ["20", "22"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -24,3 +42,29 @@ jobs:
       - run: npx biome ci .
       - run: npx vitest run --coverage
       - run: npm run build
+
+  plugin-scan:
+    needs: scope
+    if: needs.scope.outputs.plugin == 'true'
+    uses: ./.github/workflows/hol-plugin-scanner.yml
+    permissions:
+      contents: read
+      security-events: write
+
+  gate:
+    name: pr-gate
+    if: always()
+    needs: [scope, test, plugin-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every selected job completed successfully
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN_TEST: ${{ needs.scope.outputs.test }}
+          TEST: ${{ needs.test.result }}
+          RUN_SCAN: ${{ needs.scope.outputs.plugin }}
+          SCAN: ${{ needs.plugin-scan.result }}
+        run: |
+          test "$SCOPE" = success
+          if [ "$RUN_TEST" = true ]; then test "$TEST" = success; else test "$TEST" = skipped; fi
+          if [ "$RUN_SCAN" = true ]; then test "$SCAN" = success; else test "$SCAN" = skipped; fi
