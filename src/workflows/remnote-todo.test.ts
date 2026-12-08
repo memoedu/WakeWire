@@ -32,6 +32,35 @@ it("retries interrupted MCP reads while mutations keep their original outcome", 
   }
 });
 
+it("retries a server-reported read interruption twice without replaying writes", async () => {
+  const client = new RemNoteMcp();
+  const call = vi.spyOn(Client.prototype, "callTool");
+  const failure = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
+  try {
+    call
+      .mockResolvedValueOnce(failure("Error: Request timeout: list_children"))
+      .mockResolvedValueOnce(failure("Error: Connection lost"))
+      .mockResolvedValueOnce({ content: [], structuredContent: { children: [] } });
+    await expect(client.children("root", "cursor")).resolves.toEqual({ children: [] });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call.mock.calls[0]).toEqual(call.mock.calls[2]);
+
+    call.mockClear().mockResolvedValue(failure("Error: Request timeout: list_children"));
+    await expect(client.children("root")).rejects.toThrow("Request timeout: list_children");
+    expect(call).toHaveBeenCalledTimes(3);
+
+    call.mockClear().mockResolvedValue(failure("Error: Connection lost"));
+    await expect(client.updateTitle("node", "new")).rejects.toThrow("RemNote MCP request failed");
+    expect(call).toHaveBeenCalledTimes(1);
+
+    call.mockClear().mockResolvedValue(failure("Error: missing node"));
+    await expect(client.children("root")).rejects.toThrow("RemNote MCP request failed");
+    expect(call).toHaveBeenCalledTimes(1);
+  } finally {
+    call.mockRestore();
+  }
+});
+
 function fixture(nodes: RemNode[], pageSize = 2): RemNoteReader {
   const map = new Map(nodes.map((node) => [node.remId, structuredClone(node)]));
   return {
