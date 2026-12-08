@@ -130,15 +130,21 @@ const NodeSchema = z.object({
   remType: z.string().optional(),
 });
 
-function unwrap(result: unknown): unknown {
+const readBridgeInterruption =
+  /^(?:Request timeout: (?:list_children|read_note|get_status)|Connection lost|Plugin connection changed before dispatch|RemNote plugin not connected\. Please ensure the plugin is installed and running\.)$/;
+
+function unwrap(result: unknown, read: boolean): unknown {
   const value = result as {
     isError?: boolean;
     structuredContent?: unknown;
     content?: Array<{ type: string; text?: string }>;
   };
-  if (value.isError) throw new Error("RemNote MCP request failed");
-  if (value.structuredContent) return value.structuredContent;
   const text = value.content?.find((item) => item.type === "text")?.text;
+  if (value.isError) {
+    const message = read && text?.startsWith("Error: ") ? text.slice(7).trim() : "";
+    throw new Error(readBridgeInterruption.test(message) ? message : "RemNote MCP request failed");
+  }
+  if (value.structuredContent) return value.structuredContent;
   if (!text) throw new Error("RemNote MCP returned no structured result");
   return JSON.parse(text);
 }
@@ -208,13 +214,15 @@ export class RemNoteMcp implements RemNoteReader {
       try {
         return unwrap(
           await this.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }),
+          read,
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : "MCP request failed";
         if (
           read &&
           attempt < 2 &&
-          /fetch failed|ECONNRESET|socket hang up|request timed out/i.test(message)
+          (readBridgeInterruption.test(message) ||
+            /fetch failed|ECONNRESET|socket hang up|request timed out/i.test(message))
         ) {
           await delay(250 * (attempt + 1));
           continue;
