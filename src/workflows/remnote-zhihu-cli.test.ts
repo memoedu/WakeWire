@@ -1,13 +1,69 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { RemNoteMcp } from "./remnote-todo-cli.js";
 import { type ArticleRem, type ArticleState, runArticles } from "./remnote-zhihu.js";
 import { ArticleRemNoteMcp } from "./remnote-zhihu-cli.js";
+
+it("isolates only a confirmed non-Document link error in queue metadata", async () => {
+  const reader = new ArticleRemNoteMcp();
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  let document = false,
+    wrongKb = false,
+    error = "Unsafe link";
+  const call = vi
+    .spyOn(Client.prototype, "callTool")
+    .mockImplementation(async ({ name, arguments: args }) => {
+      const id = String(args?.remId);
+      if (name === "remnote_list_children" || id === "bad")
+        return { isError: true, content: [{ type: "text", text: `Error: ${error}` }] };
+      const ok = (structuredContent: Record<string, unknown>) => ({
+        content: [],
+        structuredContent,
+      });
+      if (name === "remnote_status") return ok({ knowledgeBaseId: "kb" });
+      if (name === "selective_native_read") {
+        const key = (args?.remIds as string[] | undefined)?.[0];
+        expect(args?.shallow).toBe(true);
+        return ok({
+          kbId: wrongKb ? "other" : "kb",
+          nodes: [
+            {
+              id: key,
+              parentId: key === "queue" ? null : "queue",
+              children: key === "queue" ? ["before", "bad", "after"] : [],
+              meta: { document },
+            },
+          ],
+        });
+      }
+      if (name === "remnote_read_note")
+        return ok({ remId: id, title: `%${id}`, parentRemId: "queue", remType: "document" });
+      throw Error("Unexpected operation");
+    });
+  try {
+    await reader.connect("http://localhost/mcp", "kb");
+    const children = await reader.queueChildren("queue");
+    expect(children.map((n) => n.remId)).toEqual(["before", "bad", "after"]);
+    expect(children[1]).toMatchObject({ title: "", remType: "text" });
+    await expect(reader.children("body")).rejects.toThrow("unsafe link");
+    document = true;
+    await expect(reader.queueChildren("queue")).rejects.toThrow("unsafe link");
+    wrongKb = true;
+    await expect(reader.queueChildren("queue")).rejects.toThrow();
+    error = "Connection refused";
+    await expect(reader.queueChildren("queue")).rejects.toThrow("MCP request failed");
+  } finally {
+    call.mockRestore();
+    connect.mockRestore();
+  }
+});
 
 it("runs the external tag workflow through a real MCP HTTP transport without moving the source", async () => {
   const nodes = new Map<string, ArticleRem>([
@@ -19,6 +75,7 @@ it("runs the external tag workflow through a real MCP HTTP transport without mov
       {
         remId: "source",
         title: "%Transport canary",
+        remType: "document",
         parentRemId: "other",
         tags: [
           { tagRemId: "doc", name: "Publication Document" },

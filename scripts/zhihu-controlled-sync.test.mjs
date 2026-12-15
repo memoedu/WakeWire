@@ -9,7 +9,7 @@ async function fixture(){
  const nodes=new Map([
   ['doc',{remId:'doc',title:'Publication Document',remType:'document'}],
   ['done',{remId:'done',title:'已发布',parentRemId:'doc'}],
-  ['root',{remId:'root',title:'Original title',parentRemId:'done'}],
+  ['root',{remId:'root',remType:'document',title:'Original title',parentRemId:'done'}],
   ['body',{remId:'body',title:'Original independently checked body.',parentRemId:'root'}]
  ]);
  const reader={read:async id=>clone(nodes.get(id)),richText:async id=>[{text:nodes.get(id).title}],children:async id=>({children:[...nodes.values()].filter(n=>n.parentRemId===id).map(clone),hasMore:false})};
@@ -92,6 +92,12 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(o.sync.revisions['123'].stage).toBe('completed');expect(o.state.receipts[0].articleId).toBe('123');expect(o.state.receipts[0].slot).toBe('initial');
   expect(o.sync.articles['123'].sourceBaseline.fingerprint).toBe(o.sync.revisions['123'].source.fingerprint);
   expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(1);
+ });
+ it('rejects an old non-Document promotion even when the slot and preview are valid',async()=>{
+  const o=await fixture();await auditControlled(o);
+  const revision=o.sync.revisions['123'];revision.promotion=true;revision.source.nodes[0].remType='text';
+  expect((await publishControlled(o)).updated).toBe(0);
+  expect(revision.issue).toBe('sync_document_required');expect(o.calls.update).toBe(0);
  });
  it('promotes a marked writing draft on the original URL and fences the slot until archive',async()=>{
   const o=await fixture();const receipt=o.state.receipts[0];

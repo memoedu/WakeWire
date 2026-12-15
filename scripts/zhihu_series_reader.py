@@ -77,7 +77,7 @@ def remote_series(worker, account_id, column_id):
              "readerVersion": reader_version()}
     raw = json.dumps(query, separators=(",", ":")).encode()
     command = shlex.join([paths[0], "-B", "-X", "utf8", paths[1], "--native-series", paths[2]])
-    ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    ssh = [worker.get("sshExecutable", "ssh"), "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
            "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=5", host, command]
     try:
         result = subprocess.run(ssh, input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

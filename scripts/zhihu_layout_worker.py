@@ -58,7 +58,7 @@ def checked_command(worker, *, diagram=False):
     arguments = [paths[0], "-X", "utf8", paths[1]]
     if diagram:
         arguments.append("--diagram")
-    return ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    return [worker.get("sshExecutable", "ssh"), "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=6", host, shlex.join(arguments)]
 
 

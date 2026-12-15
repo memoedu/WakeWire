@@ -133,6 +133,9 @@ const NodeSchema = z.object({
 const readBridgeInterruption =
   /^(?:Request timeout: (?:list_children|read_note|get_status)|Connection lost|Plugin connection changed before dispatch|RemNote plugin not connected\. Please ensure the plugin is installed and running\.)$/;
 
+// A fixed category lets queue readers isolate malformed metadata without disclosing the link.
+export class UnsafeLinkReadError extends Error {}
+
 function unwrap(result: unknown, read: boolean): unknown {
   const value = result as {
     isError?: boolean;
@@ -142,6 +145,8 @@ function unwrap(result: unknown, read: boolean): unknown {
   const text = value.content?.find((item) => item.type === "text")?.text;
   if (value.isError) {
     const message = read && text?.startsWith("Error: ") ? text.slice(7).trim() : "";
+    if (message === "Unsafe link")
+      throw new UnsafeLinkReadError("RemNote MCP rejected an unsafe link");
     throw new Error(readBridgeInterruption.test(message) ? message : "RemNote MCP request failed");
   }
   if (value.structuredContent) return value.structuredContent;

@@ -26,10 +26,10 @@ function fixture() {
     ["published", { remId: "published", title: "已发布", parentRemId: "doc" }],
     ["old", { remId: "old", title: "%archived", parentRemId: "published" }],
     ["group", { remId: "group", title: "PRIVATE PARENT", parentRemId: "doc" }],
-    ["one", { remId: "one", title: "%first", parentRemId: "doc" }],
+    ["one", { remId: "one", title: "%first", remType: "document", parentRemId: "doc" }],
     ["child", { remId: "child", title: "detail text", parentRemId: "one" }],
     ["sibling", { remId: "sibling", title: "PRIVATE SIBLING", parentRemId: "group" }],
-    ["two", { remId: "two", title: "%second", parentRemId: "doc" }],
+    ["two", { remId: "two", title: "%second", remType: "document", parentRemId: "doc" }],
     ["child2", { remId: "child2", title: "second detail", parentRemId: "two" }],
   ]);
   const remnote: ArticleReader = {
@@ -124,6 +124,7 @@ function taggedFixture() {
   nodes.set("external", {
     remId: "external",
     title: "%External title",
+    remType: "document",
     parentRemId: "elsewhere",
     tags: [
       { tagRemId: "doc", name: "Article Source" },
@@ -410,7 +411,43 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.nodes.get(root.parentRemId as string)?.title).toBe("撰写中");
     expect(root.title).toBe("External title");
   });
-  it("ignores an unmarked query portal while still blocking a marked portal", async () => {
+  it.each(["text", "concept", "dailyDocument", undefined])(
+    "ignores non-Document roots (%s) in both queues, including working drafts and promotions",
+    async (remType) => {
+      const f = taggedFixture();
+      f.nodes.set("writing", { remId: "writing", title: "撰写中", parentRemId: "doc" });
+      for (const [id, title, parentRemId] of [
+        ["one", "%ordinary", "doc"],
+        ["two", "%%public draft", "doc"],
+        ["promote", "%promote", "writing"],
+      ] as const)
+        f.nodes.set(id, { remId: id, title, parentRemId, remType });
+      const external = f.nodes.get("external") as ArticleRem;
+      external.remType = remType;
+      for (const title of ["%tagged", "%%tagged"]) {
+        external.title = title;
+        expect(await scanArticles(f.remnote, "doc", "published")).toMatchObject({
+          sources: [],
+          promotions: [],
+          blocked: [],
+        });
+      }
+      expect(await runArticles(f.options)).toMatchObject({ published: 0, archived: 0 });
+      expect(f.tagCalls).toEqual([]);
+      expect(f.posts()).toBe(0);
+    },
+  );
+  it("stops when a selected Document is demoted before submission", async () => {
+    const f = fixture();
+    const check = f.publisher.check;
+    f.publisher.check = async () => {
+      (f.nodes.get("one") as RemNode).remType = "text";
+      return check();
+    };
+    await expect(runArticles(f.options)).rejects.toThrow("source changed");
+    expect(f.posts()).toBe(0);
+  });
+  it("ignores query portals even when marked", async () => {
     const f = taggedFixture();
     f.nodes.set("query", {
       remId: "query",
@@ -420,7 +457,7 @@ describe("RemNote to Zhihu publishing", () => {
     });
     expect((await scanArticles(f.remnote, "doc", "published")).blocked).toEqual([]);
     (f.nodes.get("query") as ArticleRem).title = "%query:Tagged content";
-    expect((await scanArticles(f.remnote, "doc", "published")).blocked).toEqual(["query"]);
+    expect((await scanArticles(f.remnote, "doc", "published")).blocked).toEqual([]);
   });
   it("deduplicates document descendants and tag hits, retaining the original document archive mode", async () => {
     const f = taggedFixture();
@@ -446,6 +483,7 @@ describe("RemNote to Zhihu publishing", () => {
     const f = taggedFixture();
     const child = f.nodes.get("external-body") as ArticleRem;
     child.title = "%Nested title";
+    child.remType = "document";
     child.tags = [{ tagRemId: "doc", name: "Article Source" }];
     const scan = await scanArticles(f.remnote, "doc", "published");
     expect(scan.sources).toHaveLength(0);

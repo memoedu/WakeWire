@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
-import { RemNoteMcp } from "./remnote-todo-cli.js";
+import { allChildren } from "./remnote-todo.js";
+import { RemNoteMcp, UnsafeLinkReadError } from "./remnote-todo-cli.js";
 import {
   type ArticleDraft,
   type ArticleNode,
@@ -13,6 +14,7 @@ import {
   type ArticleState,
   adoptPublishedArticle,
   type CloudDraft,
+  documentSource,
   ensureArticleBucket,
   isPublicationDraft,
   type MentionBinding,
@@ -34,6 +36,15 @@ import {
 } from "./remnote-zhihu-publish.js";
 import { articleFeedback, auditArticles, reviewIssue } from "./remnote-zhihu-review.js";
 
+const WorkerSsh = z
+  .string()
+  .refine(
+    (value) =>
+      path.isAbsolute(value) &&
+      /^ssh(?:\.exe)?$/iu.test(path.basename(value)) &&
+      !/[\r\n\0]/u.test(value),
+  )
+  .optional();
 const ColumnId = z.string().regex(/^[A-Za-z0-9_-]+$/u);
 const ColumnIds = z.array(ColumnId).refine((ids) => new Set(ids).size === ids.length);
 const Config = z
@@ -69,6 +80,7 @@ const Config = z
     seriesWorker: z
       .object({
         host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
+        sshExecutable: WorkerSsh,
         python: z.string().refine(path.posix.isAbsolute),
         script: z.string().refine(path.posix.isAbsolute),
         tabReader: z.string().refine(path.posix.isAbsolute),
@@ -77,6 +89,7 @@ const Config = z
     layoutWorker: z
       .object({
         host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
+        sshExecutable: WorkerSsh,
         python: z.string().refine(path.posix.isAbsolute),
         script: z.string().refine(path.posix.isAbsolute),
         diagramRenderer: z
@@ -121,13 +134,65 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  private boundKb: string | undefined;
   override async connect(url: string, knowledgeBaseId?: string): Promise<void> {
+    this.boundKb = undefined;
     await super.connect(url);
     if (knowledgeBaseId) {
       const status = (await this.call("remnote_status", {})) as { knowledgeBaseId?: string };
       if (status.knowledgeBaseId !== knowledgeBaseId)
         throw new Error("RemNote knowledge base changed; source library is not connected");
+      this.boundKb = knowledgeBaseId;
     }
+  }
+
+  // Never use this recovery for article bodies. Rebuild the whole ordered queue
+  // from physical IDs, retaining both archive buckets and all Document checks.
+  async queueChildren(parentRemId: string): Promise<ArticleRem[]> {
+    try {
+      return await allChildren(this, parentRemId);
+    } catch (error) {
+      if (!(error instanceof Error && error.cause instanceof UnsafeLinkReadError) || !this.boundKb)
+        throw error;
+    }
+    const kbId = this.boundKb;
+    const native = async (id: string) => {
+      const result = z
+        .object({
+          kbId: z.literal(kbId),
+          nodes: z.tuple([
+            z.object({
+              id: z.literal(id),
+              parentId: z.string().nullable(),
+              children: z.array(z.string().min(1)).max(20000),
+              meta: z.object({ document: z.boolean() }),
+            }),
+          ]),
+        })
+        .parse(await this.call("selective_native_read", { kbId, remIds: [id], shallow: true }));
+      return result.nodes[0];
+    };
+    const ids = (await native(parentRemId)).children;
+    if (new Set(ids).size !== ids.length) throw new Error("duplicate queue children");
+    const children: ArticleRem[] = [];
+    for (const id of ids) {
+      try {
+        const node = await this.read(id);
+        if (node.remId !== id || node.parentRemId !== parentRemId)
+          throw new Error("queue child changed");
+        children.push(node);
+      } catch (error) {
+        if (!(error instanceof Error && error.cause instanceof UnsafeLinkReadError)) throw error;
+        const node = await native(id);
+        if (node.parentId !== parentRemId || node.meta.document) throw error;
+        // This non-Document cannot be a source. Never render or forward its URL.
+        children.push({ remId: id, parentRemId, title: "", remType: "text" });
+      }
+    }
+    const after = (await native(parentRemId)).children;
+    if (ids.length !== after.length || ids.some((id, i) => id !== after[i]))
+      throw new Error("queue changed during recovery");
+    return children;
   }
   async richText(remId: string): Promise<Array<Record<string, unknown>> | null> {
     let raw: unknown;
@@ -788,6 +853,7 @@ async function main(): Promise<void> {
           (item) => item.source.remId === sourceRemId && item.status === "review",
         );
         if (!draft?.draftId) throw new Error("no review draft for this source");
+        if (!documentSource(draft.source)) throw new Error("review requires a Document source");
         const cloud = await publisher.readDraft(draft.draftId);
         if (
           cloud.state !== "draft" ||

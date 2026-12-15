@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
 import {ArticleRemNoteMcp,ZhihuPublisher} from '../dist/workflows/remnote-zhihu-cli.js';
-import {snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
+import {documentSource,snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
 import {auditArticles,articleFeedback} from '../dist/workflows/remnote-zhihu-review.js';
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{out:{type:'string'},bindings:{type:'string'},apply:{type:'boolean',default:false}}});
@@ -90,7 +90,7 @@ try{
   else{
    const journal={drafts:[]};atomic(path.join(bundle,'push-journal.json'),journal);
    for(const item of pending){
-    const fresh=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);assert.equal(fresh.fingerprint,item.source.fingerprint,'Source changed during sync');assert.equal(fresh.parentRemId,item.source.parentRemId);
+    const fresh=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);assert(documentSource(fresh),'Document required for draft sync');assert.equal(fresh.fingerprint,item.source.fingerprint,'Source changed during sync');assert.equal(fresh.parentRemId,item.source.parentRemId);
     journal.drafts.push({id:item.binding.draftId,stage:'writing',fingerprint:fresh.fingerprint});atomic(path.join(bundle,'push-journal.json'),journal);
     const saved=await publisher.writeDraft(item.binding.draftId,item.prepared.title,item.prepared.html,item.cloud);
     assert.equal(saved.text,item.prepared.text);assert.equal(saved.format,item.prepared.format);assert.equal(saved.title,item.prepared.title);assert.equal(saved.tableOfContents,item.prepared.tableOfContents);assert.equal(saved.state,'draft');

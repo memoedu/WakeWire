@@ -26,7 +26,7 @@ export async function retrySyncRead(read,pause=ms=>new Promise(resolve=>setTimeo
  }
 }
 export async function auditControlled(o){
- const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft,documentSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
@@ -76,6 +76,7 @@ export async function auditControlled(o){
     base.articleBaseline=baselineArticle;o.saveSync();
    }
    let source=promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
+   if(!item.published||promotion)assert(documentSource(source),'sync_document_required');
    if(item.source.tagTrigger&&!promotion)source.tagTrigger=item.source.tagTrigger;
    if(promotion){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
@@ -128,6 +129,7 @@ export async function auditControlled(o){
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
    const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
+   if(!item.published||promotion)assert(documentSource(fresh),'sync_document_required');
    if(promotion)assert(fresh.nodes[0].title===source.nodes[0].title,'sync_source_changed_during_review');
    if(!item.published){
     const cloud=await publisher.readDraft(item.id);
@@ -234,6 +236,7 @@ export async function publishControlled(o){
   if(revision.promotion&&state.receipts.some(r=>r.slot===slot||r.promotionSlot===slot))continue;
   try{
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
+   if(revision.promotion)assert(revision.source.nodes[0]?.remType==='document'&&revision.source.nodes[0]?.remId===revision.source.remId,'sync_document_required');
    const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined);
    assert(atom(frozen,revision.prepared),'sync_revision_frozen_changed');
    const preview=await publisher.readDraft(revision.previewId);assert(atom(preview,revision.preview),'sync_revision_preview_edited');

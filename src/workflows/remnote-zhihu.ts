@@ -5,6 +5,7 @@ export interface ArticleRem extends RemNode {
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
 export interface ArticleReader extends RemNoteReader {
+  queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
   richText?(remId: string): Promise<Array<Record<string, unknown>> | null>;
   moveFromRoot?(remId: string, parentRemId: string): Promise<void>;
@@ -515,6 +516,15 @@ async function validatePublishedTag(
     throw new Error("published tag is not the bound Document's 已发布 node");
 }
 
+function queueChildren(reader: ArticleReader, parent: string) {
+  return reader.queueChildren?.(parent) ?? allChildren(reader, parent);
+}
+
+export function documentSource(source: ArticleSource): boolean {
+  const root = source.nodes[0];
+  return root?.remId === source.remId && root.remType === "document";
+}
+
 export async function scanArticles(
   remnote: ArticleReader,
   documentRemId: string,
@@ -536,7 +546,7 @@ export async function scanArticles(
   const seen = new Set<string>();
   let taggedCount = 0;
   let taggedAwaitingMarker = 0;
-  const direct = await allChildren(remnote, documentRemId);
+  const direct = await queueChildren(remnote, documentRemId);
   const writing = direct.filter((node) => node.title === WRITING_BUCKET);
   if (writing.length > 1 || writing[0]?.remType === "portal")
     throw new Error("invalid 撰写中 bucket in the bound Document");
@@ -549,13 +559,14 @@ export async function scanArticles(
       const marker = articleMarker(child.title);
       const promoting = parent !== documentRemId;
       if (!marker || (promoting && marker !== "%")) continue;
-      if (child.remType === "portal") {
-        blocked.push(child.remId);
-        continue;
-      }
+      if (child.remType !== "document") continue;
       try {
         const source = await snapshotArticle(remnote, child.remId, false, aiGeneratedTagRemId);
-        if (source.parentRemId !== parent || articleMarker(source.nodes[0]?.title ?? "") !== marker)
+        if (
+          !documentSource(source) ||
+          source.parentRemId !== parent ||
+          articleMarker(source.nodes[0]?.title ?? "") !== marker
+        )
           throw new Error("article source changed during scan");
         (promoting ? promotions : sources).push(source);
       } catch (error) {
@@ -566,7 +577,7 @@ export async function scanArticles(
     }
   };
   await visit(documentRemId, direct);
-  if (writing[0]) await visit(writing[0].remId, await allChildren(remnote, writing[0].remId));
+  if (writing[0]) await visit(writing[0].remId, await queueChildren(remnote, writing[0].remId));
   if (publishedTagRemId) {
     if (!remnote.tagged || !remnote.updateTags)
       throw new Error("tag source capabilities are unavailable");
@@ -592,6 +603,7 @@ export async function scanArticles(
       [...tagged.values()]
         .filter(
           (node) =>
+            node.remType === "document" &&
             articleMarker(node.title) &&
             hasTag(node, documentRemId) &&
             !hasTag(node, publishedTagRemId),
@@ -603,6 +615,7 @@ export async function scanArticles(
       (node) =>
         hasTag(node, documentRemId) &&
         !hasTag(node, publishedTagRemId) &&
+        node.remType === "document" &&
         !articleMarker(node.title),
     ).length;
     for (const id of [...eligible].sort()) {
@@ -620,7 +633,11 @@ export async function scanArticles(
             throw new Error("invalid source ancestry");
           ancestors.add(parent);
           const node = await remnote.read(parent);
-          if (articleMarker(node.title) === "%%" && !eligible.has(parent)) {
+          if (
+            node.remType === "document" &&
+            articleMarker(node.title) === "%%" &&
+            !eligible.has(parent)
+          ) {
             excluded = true;
             break;
           }
@@ -633,6 +650,7 @@ export async function scanArticles(
           throw new Error("overlapping tag sources");
         const root = source.nodes[0] as ArticleNode;
         if (
+          !documentSource(source) ||
           !articleMarker(root.title) ||
           !hasTag(root, documentRemId) ||
           hasTag(root, publishedTagRemId)
@@ -735,7 +753,7 @@ export async function ensureArticleBucket(
   documentRemId: string,
   name: string,
 ): Promise<string> {
-  const buckets = (await allChildren(remnote, documentRemId)).filter((n) => n.title === name);
+  const buckets = (await queueChildren(remnote, documentRemId)).filter((n) => n.title === name);
   if (buckets.length > 1) throw new Error(`multiple ${name} nodes`);
   const bucketId = buckets[0]?.remId ?? (await remnote.create(documentRemId, name));
   const bucket = await remnote.read(bucketId);
@@ -1027,6 +1045,7 @@ export async function runArticles(options: {
   if (account.columnId !== options.columnId) throw new Error("publishing column changed");
   const fresh = await sourceSnapshot(remnote, source);
   if (
+    !documentSource(fresh) ||
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId ||
     articleMarker(fresh.nodes[0]?.title ?? "") !== articleMarker(source.nodes[0]?.title ?? "")
@@ -1203,7 +1222,11 @@ export async function adoptPublishedArticle(options: {
       "manual publication does not match the complete source, layout, author and column",
     );
   const fresh = await sourceSnapshot(remnote, source);
-  if (fresh.fingerprint !== source.fingerprint || fresh.parentRemId !== source.parentRemId)
+  if (
+    !documentSource(fresh) ||
+    fresh.fingerprint !== source.fingerprint ||
+    fresh.parentRemId !== source.parentRemId
+  )
     throw new Error("source changed during manual publication readback");
   losslessTitle(source.nodes[0] as ArticleNode);
   const receipt: ArticleReceipt = {
