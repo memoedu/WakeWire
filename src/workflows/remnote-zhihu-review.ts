@@ -3,6 +3,7 @@ import {
   type ArticleReader,
   type ArticleReview,
   type ArticleState,
+  documentSource,
   mentionIdentity,
   sameColumnIds,
   saveReviewDraft,
@@ -128,7 +129,11 @@ export async function auditArticles(options: {
         options.aiGeneratedTagRemId,
         source.nativeRichText,
       );
-      if (fresh.fingerprint !== source.fingerprint || fresh.parentRemId !== source.parentRemId)
+      if (
+        !documentSource(fresh) ||
+        fresh.fingerprint !== source.fingerprint ||
+        fresh.parentRemId !== source.parentRemId
+      )
         throw new Error("source changed during review");
       if (
         draft.columnIds &&

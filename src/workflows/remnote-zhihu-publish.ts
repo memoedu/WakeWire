@@ -5,6 +5,7 @@ import {
   type ArticleReceipt,
   type ArticleState,
   archiveArticle,
+  documentSource,
   mentionIdentity,
   publicationSlot,
   resolveArticleColumns,
@@ -126,6 +127,7 @@ export async function publishPreparedArticles(options: {
   const candidates = (state.drafts ?? []).filter(
     (d) =>
       d.status === "ready" &&
+      documentSource(d.source) &&
       d.draftId &&
       !state.syncFeedback?.articles.some(
         (r) => r.sourceRemId === d.source.remId && r.status === "blocked",

@@ -44,6 +44,15 @@ class LayoutWorkerTests(unittest.TestCase):
         self.assertIsNone(default_execution)
         self.assertEqual(execution["mode"], "ssh")
 
+    def test_pinned_transport_is_shared_by_layout_and_diagrams(self):
+        self.assertEqual(worker.checked_command(self.remote)[0], "ssh")
+        self.remote["sshExecutable"] = "C:/Program Files/Git/usr/bin/ssh.exe"
+        for diagram in (False, True):
+            command = worker.checked_command(self.remote, diagram=diagram)
+            self.assertEqual(command[0], self.remote["sshExecutable"])
+            self.assertIn("StrictHostKeyChecking=yes", command)
+            self.assertNotIn(self.remote["sshExecutable"], command[-1])
+
     def test_worker_rejects_unrelated_fields(self):
         with self.assertRaisesRegex(ValueError, "unexpected_layout_fields"):
             worker.serve(worker.encoded({"nodes": self.nodes, "accountId": "unused"}))

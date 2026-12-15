@@ -23,8 +23,10 @@ class AdapterTests(unittest.TestCase):
     def test_remote_series_sends_only_the_read_query_and_requires_a_bound_reply(self):
         worker = {"host": "mac-example", "python": "/venv/bin/python", "script": "/src/zhihu-client.py",
                   "tabReader": "/reader path/tab.applescript"}
+        worker["sshExecutable"] = "C:/Program Files/Git/usr/bin/ssh.exe"
         stats = {"publishedCount": 3, "maxOrdinal": 7}
         def answer(cmd, *, input, **kwargs):
+            self.assertEqual(cmd[0], worker["sshExecutable"])
             query = json.loads(input)
             self.assertEqual(set(query), {"authorHash", "columnId", "readerVersion"})
             self.assertEqual(query["authorHash"], series_reader.sha256(b"fixture-author"))

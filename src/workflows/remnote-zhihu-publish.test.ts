@@ -23,7 +23,10 @@ import { articleFeedback } from "./remnote-zhihu-review.js";
 async function fixture() {
   const nodes = new Map<string, RemNode>([
     ["doc", { remId: "doc", title: "Source document", remType: "document" }],
-    ["source", { remId: "source", title: "%Prepared article", parentRemId: "doc" }],
+    [
+      "source",
+      { remId: "source", title: "%Prepared article", remType: "document", parentRemId: "doc" },
+    ],
     [
       "body",
       {
@@ -170,6 +173,16 @@ async function fixture() {
 }
 
 describe("prepared Zhihu publication without RemNote", () => {
+  it("does not submit legacy non-Document snapshots, including explicit publication", async () => {
+    const f = await fixture();
+    const root = f.state.drafts?.[0]?.source.nodes[0] as RemNode;
+    root.remType = "text";
+    expect((await publishPreparedArticles(f.options)).published).toBe(0);
+    await expect(
+      publishPreparedArticles({ ...f.options, manualSourceRemId: root.remId }),
+    ).rejects.toThrow("manual publication");
+    expect(f.posts()).toBe(0);
+  });
   it.each([{ ids: [] }, { ids: ["first", "second"] }])(
     "publishes one unnumbered article with exactly $ids",
     async ({ ids }) => {
