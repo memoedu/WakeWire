@@ -361,7 +361,7 @@ describe("prepared Zhihu publication without RemNote", () => {
     }
   });
 
-  for (const action of ["run", "publish-now"] as const)
+  for (const action of ["run", "tick", "publish-now"] as const)
     it(`runs the actual ${action} CLI with an unreachable RemNote endpoint`, () => {
       const parent =
         process.platform === "win32" && fs.existsSync("D:/Quarantine")
@@ -399,14 +399,17 @@ describe("prepared Zhihu publication without RemNote", () => {
           { encoding: "utf8", timeout: 30000 },
         );
         expect(actual.error).toBeUndefined();
-        if (action === "run") {
-          expect(actual.status).toBe(0);
-          expect(JSON.parse(actual.stdout).published).toBe(0);
+        expect(actual.status).toBe(1);
+        if (action === "publish-now") {
+          expect(actual.stderr).toContain("approve the exact cloud draft");
+          expect(actual.stderr).not.toMatch(/ECONNREFUSED|fetch failed|knowledge base/u);
         } else {
-          expect(actual.status).toBe(1);
-          expect(actual.stderr).toContain("requires the exact approved cloud draft");
+          // Normal runs now require a fresh scan for draft review, even at a former release slot.
+          expect(actual.stderr).toMatch(/ECONNREFUSED|fetch failed|knowledge base/u);
+          expect(
+            JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).receipts,
+          ).toEqual([]);
         }
-        expect(actual.stderr).not.toMatch(/ECONNREFUSED|fetch failed|knowledge base/u);
       } finally {
         fs.rmSync(home, { recursive: true, force: true });
       }

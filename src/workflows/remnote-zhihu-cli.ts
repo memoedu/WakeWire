@@ -22,7 +22,6 @@ import {
   publicationSlot,
   resolveArticleColumns,
   reviewSlot,
-  runArticles,
   type SeriesStats,
   saveReviewDraft,
   scanArticles,
@@ -644,8 +643,11 @@ function readState(file: string): ArticleState {
   return state;
 }
 
+import { requireAuthorApproval, reviewAction } from "./platform-review.js";
+
 async function main(): Promise<void> {
-  const [action, configFile, sourceRemId, articleId] = process.argv.slice(2);
+  const [requested, configFile, sourceRemId, articleId] = process.argv.slice(2);
+  const action = reviewAction(requested);
   if (
     !action ||
     ![
@@ -697,11 +699,7 @@ async function main(): Promise<void> {
     return remnote;
   };
   const now = new Date();
-  const preparedPublication =
-    action === "publish-now" ||
-    Boolean(
-      config.requirePreflight && (action === "run" || (action === "tick" && publicationSlot(now))),
-    );
+  const preparedPublication = action === "publish-now";
   let activeState: ArticleState | undefined;
   try {
     if (["run", "tick", "audit", "publish-now", "adopt", "draft", "approve-draft"].includes(action))
@@ -754,16 +752,13 @@ async function main(): Promise<void> {
       };
       if (config.controlledSync && !fs.existsSync(stateFile)) shared.save();
       if (preparedPublication) {
-        const revision =
-          revisionWorkflow && action !== "publish-now"
-            ? await controlledHook("publish", configFile, state, publicationSlot(new Date()))
-            : {};
+        requireAuthorApproval(state.drafts?.find((d) => d.source.remId === sourceRemId));
         const result = await publishPreparedArticles({
           ...shared,
           now,
           currentTime: () => new Date(),
-          ...(revision.promotionSlotConsumed ? { promotionSlotConsumed: true } : {}),
-          ...(action === "publish-now" ? { manualSourceRemId: sourceRemId as string } : {}),
+
+          manualSourceRemId: sourceRemId as string,
           ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
         });
         if (result.status === "published") {
@@ -783,15 +778,15 @@ async function main(): Promise<void> {
             ...baseFeedback,
             generalIssues: [...baseFeedback.generalIssues, ...blocking],
             issues: baseFeedback.issues + blocking.length,
-            publications: [...result.publications, ...(revision.updates ?? [])],
+            publications: result.publications,
           };
-          const summary = preparedPublicationSummary(result, revision.updated ?? 0);
+          const summary = preparedPublicationSummary(result, 0);
           const value = {
             at: finishedAt,
             finishedAt,
             ...result,
-            status: revision.updated ? "published" : result.status,
-            updated: revision.updated ?? 0,
+            status: result.status,
+            updated: 0,
             issues: feedback.issues,
             summary,
             feedback,
@@ -805,8 +800,7 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(report()));
         return;
       }
-      const audit = action === "audit" || (action === "tick" && !publicationSlot(now));
-      if (audit) {
+      if (action === "audit") {
         const recovered = await archivePreparedArticles({ ...shared, reader });
         const slot = reviewSlot(now) ?? nextPublicationSlot(now);
         const synchronization = revisionWorkflow
@@ -822,7 +816,7 @@ async function main(): Promise<void> {
         if (config.controlledSync) await controlledHook("seed", configFile, state);
         const feedback = articleFeedback(state, new Date(), "audit", slot);
         const finishedAt = new Date().toISOString();
-        const summary = `${synchronization ? `同步核对 ${synchronization.checked ?? 0} 篇；` : ""}格式审核完成：新稿通过 ${result.approved} 篇，修订通过 ${synchronization?.revisions ?? 0} 篇，待处理 ${feedback.issues} 项。${result.reviewed || synchronization?.revisions ? "审核通过稿件等待正式发布时点。" : "当前没有符合条件的待发布文章。"}`;
+        const summary = `${synchronization ? `同步核对 ${synchronization.checked ?? 0} 篇；` : ""}格式审核完成：新稿通过 ${result.approved} 篇，修订通过 ${synchronization?.revisions ?? 0} 篇，待处理 ${feedback.issues} 项。${result.reviewed || synchronization?.revisions ? "请在知乎草稿箱审核，未经作者确认不会公开。" : "当前没有符合条件的待发布文章。"}`;
         atomicJson(path.join(home, "last-run.json"), {
           at: finishedAt,
           finishedAt,
@@ -850,7 +844,10 @@ async function main(): Promise<void> {
       }
       if (action === "approve-draft") {
         const draft = state.drafts?.find(
-          (item) => item.source.remId === sourceRemId && item.status === "review",
+          (item) =>
+            item.source.remId === sourceRemId &&
+            (item.status === "review" ||
+              (item.status === "ready" && item.reviewMode === "automatic")),
         );
         if (!draft?.draftId) throw new Error("no review draft for this source");
         if (!documentSource(draft.source)) throw new Error("review requires a Document source");
@@ -863,6 +860,7 @@ async function main(): Promise<void> {
           cloud.authorId !== config.accountId
         )
           throw new Error("review draft changed; approval not applied");
+        delete draft.reviewMode;
         draft.status = "ready";
         shared.save();
         console.log(
@@ -883,39 +881,7 @@ async function main(): Promise<void> {
         );
         return;
       }
-      const slot = publicationSlot(new Date());
-      const revision =
-        mayPromote && slot ? await controlledHook("publish", configFile, state, slot) : {};
-      const result = await runArticles({
-        ...shared,
-        now: new Date(),
-        currentTime: () => new Date(),
-        ...(revision.promotionSlotConsumed ? { promotionSlotConsumed: true } : {}),
-        ...(action === "publish-now" ? { manualSourceRemId: sourceRemId as string } : {}),
-        ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
-      });
-      const finishedAt = new Date().toISOString();
-      const feedback = articleFeedback(state, new Date(), "publish", slot);
-      const reported = revision.updated
-        ? { ...result, status: "published", updated: revision.updated }
-        : result;
-      atomicJson(path.join(home, "last-run.json"), {
-        at: finishedAt,
-        finishedAt,
-        ...reported,
-        issues: feedback.issues,
-        summary: feedback.issues
-          ? `仍有 ${feedback.issues} 项审核问题待处理。`
-          : result.published || revision.updated
-            ? "文章已发布并完成归档核验。"
-            : "本次未发布新文章。",
-        feedback: {
-          ...feedback,
-          ...(revision.updates?.length ? { publications: revision.updates } : {}),
-        },
-      });
-      console.log(JSON.stringify(reported));
-      return;
+      throw new Error("unsupported review action");
     }
     const scan = await scanArticles(
       remnote,
