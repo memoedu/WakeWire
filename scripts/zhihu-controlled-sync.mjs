@@ -77,10 +77,12 @@ export async function auditControlled(o){
    }
    let source=promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
    const checkRoot=current=>{
-    if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,reader.secondary,current),'sync_document_required');
+    if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
    checkRoot(source);
    if(item.source.tagTrigger&&!promotion)source.tagTrigger=item.source.tagTrigger;
+   if(item.source.columnParent&&!promotion)source.columnParent=item.source.columnParent;
+   if(item.source.columnTargets&&!promotion)source.columnTargets=item.source.columnTargets;
    if(item.source.archiveBinding)source.archiveBinding=item.source.archiveBinding;
    if(promotion){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
@@ -100,6 +102,8 @@ export async function auditControlled(o){
     await o.apply(decision.pullPlan,bundle);
     const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
     checkRoot(fresh);
+    if(source.columnParent)fresh.columnParent=source.columnParent;
+    if(source.columnTargets)fresh.columnTargets=source.columnTargets;
     if(source.archiveBinding)fresh.archiveBinding=source.archiveBinding;
     if(source.tagTrigger)fresh.tagTrigger=source.tagTrigger;
     assert(source.nodes.every(n=>fresh.nodes.some(f=>f.remId===n.remId)),'sync_original_identity_lost');
@@ -293,7 +297,7 @@ async function main(){
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit')await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);const result=action==='audit'?await auditControlled(options):action==='publish'?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):action==='publish'?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){

@@ -130,7 +130,7 @@ export async function auditArticles(options: {
         source.nativeRichText,
       );
       if (
-        !eligibleArticleSource(source, options.remnote.secondary, fresh) ||
+        !eligibleArticleSource(source, fresh) ||
         fresh.fingerprint !== source.fingerprint ||
         fresh.parentRemId !== source.parentRemId
       )

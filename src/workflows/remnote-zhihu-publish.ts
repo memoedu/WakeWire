@@ -1,5 +1,4 @@
 import {
-  type ArticleBinding,
   type ArticleDraft,
   type ArticlePublisher,
   type ArticleReader,
@@ -95,7 +94,6 @@ export async function publishPreparedArticles(options: {
   save: () => void;
   now: Date;
   currentTime?: () => Date;
-  secondary?: ArticleBinding | undefined;
   manualSourceRemId?: string;
   promotionSlotConsumed?: boolean;
   seriesStartDate?: string;
@@ -130,7 +128,7 @@ export async function publishPreparedArticles(options: {
   const candidates = (state.drafts ?? []).filter(
     (d) =>
       d.status === "ready" &&
-      eligibleArticleSource(d.source, options.secondary) &&
+      eligibleArticleSource(d.source) &&
       d.draftId &&
       !state.syncFeedback?.articles.some(
         (r) => r.sourceRemId === d.source.remId && r.status === "blocked",

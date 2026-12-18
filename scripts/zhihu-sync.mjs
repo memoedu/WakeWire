@@ -71,6 +71,7 @@ try{
   assert(values.bindings&&path.isAbsolute(values.bindings),'Explicit source/draft bindings are required');
   const bindings=read(values.bindings);assert(Array.isArray(bindings)&&bindings.length&&bindings.length<=20);
   assert(new Set(bindings.map(b=>b.sourceId)).size===bindings.length&&new Set(bindings.map(b=>b.draftId)).size===bindings.length);
+  if(cfg.unified)await reader.discoverColumns(publisher);
   const scan=await scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId);
   const stats=cfg.seriesStartDate?await publisher.seriesStats():null,clouds=[];let maxOrdinal=stats?Math.max(stats.publishedCount,stats.maxOrdinal):0;
   for(const binding of bindings){const cloud=await publisher.readDraft(binding.draftId);assert.equal(cloud.authorId,cfg.accountId);assert.equal(cloud.state,'draft');
@@ -91,7 +92,9 @@ try{
   else{
    const journal={drafts:[]};atomic(path.join(bundle,'push-journal.json'),journal);
    for(const item of pending){
-    const fresh=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);assert(eligibleArticleSource(item.source,reader.secondary,fresh),'Ineligible draft source');assert.equal(fresh.fingerprint,item.source.fingerprint,'Source changed during sync');assert.equal(fresh.parentRemId,item.source.parentRemId);
+    const fresh=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);assert(eligibleArticleSource(item.source,fresh),'Ineligible draft source');assert.equal(fresh.fingerprint,item.source.fingerprint,'Source changed during sync');assert.equal(fresh.parentRemId,item.source.parentRemId);
+    if(item.source.columnParent)fresh.columnParent=item.source.columnParent;
+    if(item.source.columnTargets)fresh.columnTargets=item.source.columnTargets;
     if(item.source.archiveBinding)fresh.archiveBinding=item.source.archiveBinding;
     if(item.source.tagTrigger)fresh.tagTrigger=item.source.tagTrigger;
     journal.drafts.push({id:item.binding.draftId,stage:'writing',fingerprint:fresh.fingerprint});atomic(path.join(bundle,'push-journal.json'),journal);

@@ -16,6 +16,7 @@ import {
   adoptPublishedArticle,
   articleMarker,
   type CloudDraft,
+  type ColumnDocument,
   eligibleArticleSource,
   ensureArticleBucket,
   isPublicationDraft,
@@ -156,6 +157,48 @@ const ArticleRemSchema = z.object({
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
   secondary?: ArticleBinding;
+  columnDocuments?: ColumnDocument[];
+
+  async discoverColumns(publisher: Pick<ZhihuPublisher, "managedColumns">): Promise<void> {
+    if (!this.boundKb) throw new Error("column discovery requires the bound knowledge base");
+    const documents: ColumnDocument[] = [];
+    for (const column of await publisher.managedColumns()) {
+      const matches = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = z
+          .object({
+            results: z.array(
+              z.object({ remId: ColumnId, title: z.string(), remType: z.string().optional() }),
+            ),
+            hasMore: z.boolean().optional(),
+            nextCursor: z.string().optional(),
+            truncated: z.boolean().optional(),
+          })
+          .parse(
+            await this.call("remnote_search", {
+              query: column.title,
+              view: "full",
+              contentMode: "none",
+              limit: 150,
+              ...(cursor ? { cursor } : {}),
+            }),
+          );
+        if (page.truncated) throw new Error("column Document search incomplete");
+        for (const node of page.results)
+          if (node.remType === "document" && node.title === column.title) matches.add(node.remId);
+        if (!page.hasMore) break;
+        if (!page.nextCursor || cursors.has(page.nextCursor) || cursors.size >= 100)
+          throw new Error("invalid column Document cursor");
+        cursor = page.nextCursor;
+        cursors.add(cursor);
+      } while (cursor);
+      if (matches.size > 1) throw new Error("ambiguous column Document");
+      for (const documentRemId of matches) documents.push({ ...column, documentRemId });
+    }
+    this.columnDocuments = documents;
+  }
   private boundKb: string | undefined;
   override async connect(url: string, knowledgeBaseId?: string): Promise<void> {
     this.boundKb = undefined;
@@ -210,7 +253,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         if (node.parentId !== parentRemId || node.meta.document) throw error;
         // Inspect only the marker. Never use native content to bypass link validation.
         let blocked = false;
-        if (parentRemId === this.secondary?.documentRemId) {
+        if (this.columnDocuments?.some((c) => c.documentRemId === parentRemId)) {
           if (!node.text) throw error;
           const label = node.text
             .map((part) =>
@@ -419,6 +462,11 @@ export class ZhihuPublisher implements ArticlePublisher {
         }),
       );
     });
+  }
+  async managedColumns() {
+    return z
+      .array(z.object({ id: ColumnId, title: z.string().min(1) }))
+      .parse(await this.call("managed-columns"));
   }
   prepare(
     nodes: ArticleNode[],
@@ -653,13 +701,20 @@ function readState(file: string): ArticleState {
   }
   const route = z.object({
     triggerTagRemId: z.string().regex(/^[A-Za-z0-9_-]+$/u),
-    publishedTagRemId: z.string().regex(/^[A-Za-z0-9_-]+$/u),
+    publishedTagRemId: ColumnId.optional(),
   });
   for (const source of [
     ...state.receipts.map((item) => item.source),
     ...(state.drafts ?? []).map((item) => item.source),
   ])
-    if (source?.tagTrigger) route.parse(source.tagTrigger);
+    if (source?.tagTrigger) {
+      const trigger = route.parse(source.tagTrigger);
+      if (
+        !trigger.publishedTagRemId &&
+        !source.columnTargets?.some((c) => c.documentRemId === trigger.triggerTagRemId)
+      )
+        throw new Error("unknown article archive");
+    }
   if (state.drafts !== undefined) {
     if (!Array.isArray(state.drafts)) throw new Error("invalid draft state");
     for (const draft of state.drafts)
@@ -803,6 +858,7 @@ async function main(): Promise<void> {
     if (!remnoteConnected) {
       await remnote.connect(config.mcpUrl, config.knowledgeBaseId);
       remnoteConnected = true;
+      if (config.unified) await remnote.discoverColumns(new ZhihuPublisher(config));
     }
     return remnote;
   };
@@ -866,7 +922,6 @@ async function main(): Promise<void> {
           now,
           currentTime: () => new Date(),
 
-          secondary: remnote.secondary,
           manualSourceRemId: sourceRemId as string,
           ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
         });
@@ -959,7 +1014,7 @@ async function main(): Promise<void> {
               (item.status === "ready" && item.reviewMode === "automatic")),
         );
         if (!draft?.draftId) throw new Error("no review draft for this source");
-        if (!eligibleArticleSource(draft.source, remnote.secondary))
+        if (!eligibleArticleSource(draft.source))
           throw new Error("ineligible article source for review");
         const cloud = await publisher.readDraft(draft.draftId);
         if (

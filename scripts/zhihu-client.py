@@ -266,8 +266,8 @@ def check_column(client, column_id):
 
 
 def columns_for_tags(client, url_token, tags):
-    names = set(tags)
-    if not names:
+    names = None if tags is None else set(tags)
+    if names == set():
         return []
     url = f"https://www.zhihu.com/api/v4/members/{quote(url_token, safe='')}/column-contributions"
     offset, seen, matched = 0, set(), {}
@@ -281,8 +281,13 @@ def columns_for_tags(client, url_token, tags):
                 raise ValueError("column_listing_duplicate")
             seen.add(token)
             title = column["title"]
-            if title in names:
-                verified = check_column(client, token)
+            if names is None or title in names:
+                try:
+                    verified = check_column(client, token)
+                except ValueError as error:
+                    if names is None and str(error) == "column_not_manageable":
+                        continue
+                    raise
                 if verified["columnTitle"] != title or title in matched:
                     raise ValueError("column_title_ambiguous_or_changed")
                 matched[title] = token
@@ -541,6 +546,8 @@ def main(request):
                     return {**stats, "readExecution": {"mode": "ssh", "host": worker["host"]}}
                 return {**series_stats(client, request["columnId"]), "readExecution": {"mode": "local-fallback"}}
             return series_stats(client, request["columnId"])
+        if action == "managed-columns":
+            return columns_for_tags(client, account["urlToken"], None)
         if action == "columns-for-tags":
             return columns_for_tags(client, account["urlToken"], request["tags"])
         if action == "create-draft":

@@ -47,6 +47,7 @@ describe('controlled article sync ownership and recovery',()=>{
   const o=await fixture();
   o.cfg.publishedTagRemId='done';
   o.reader.secondary={documentRemId:'short',publishedTagRemId:'archived'};
+  o.reader.columnDocuments=[{documentRemId:'short',id:'col',title:'Short'}];
   o.reader.tagged=async()=>({results:[]});o.reader.updateTags=async()=>{};
   o.nodes.set('short',{remId:'short',title:'Short',remType:'document'});
   o.nodes.set('archived',{remId:'archived',title:'已发布',parentRemId:'short'});

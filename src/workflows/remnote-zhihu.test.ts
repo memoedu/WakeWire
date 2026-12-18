@@ -9,6 +9,7 @@ import {
   adoptPublishedArticle,
   nextPublicationSlot,
   publicationSlot,
+  resolveArticleColumns,
   reviewSlot,
   runArticles,
   saveReviewDraft,
@@ -240,6 +241,8 @@ describe("RemNote to Zhihu publishing", () => {
     async (marker) => {
       const f = reviewFixture();
       f.remnote.secondary = { documentRemId: "short", publishedTagRemId: "archived" };
+      f.remnote.columnDocuments = [{ documentRemId: "short", id: "col", title: "Renamed" }];
+      f.publisher.columnsForTags = async (tags) => tags.map((title) => ({ title, id: "col" }));
       f.remnote.tagged = async () => ({ results: [] });
       f.remnote.updateTags = async () => {};
       f.nodes.set("short", { remId: "short", title: "Renamed", remType: "document" });
@@ -1333,6 +1336,7 @@ describe("unified article queue", () => {
   function unified() {
     const f = taggedFixture();
     f.remnote.secondary = { documentRemId: "short", publishedTagRemId: "archived" };
+    f.remnote.columnDocuments = [{ documentRemId: "short", id: "col", title: "Short" }];
     f.nodes.set("short", { remId: "short", title: "Short", remType: "document" });
     f.nodes.set("archived", { remId: "archived", title: "已发布", parentRemId: "short" });
     f.nodes.set("old-note", {
@@ -1354,6 +1358,91 @@ describe("unified article queue", () => {
     });
     return f;
   }
+  it("discovers a third physical source, derives its column without a tag and merges exact tag IDs", async () => {
+    const f = unified();
+    const column = { documentRemId: "third", id: "other", title: "Third" };
+    f.remnote.columnDocuments?.push(column);
+    f.nodes.set("third", { remId: "third", title: "Third", remType: "document" });
+    f.nodes.set("note", { remId: "note", title: "%New", remType: "text", parentRemId: "third" });
+    f.nodes.set("detail", {
+      remId: "detail",
+      title: "%Not a separate post",
+      parentRemId: "note",
+      remType: "text",
+    });
+    f.publisher.columnsForTags = async (names) =>
+      names.map((title) => ({ id: title === "Third" ? "other" : "col", title }));
+    const read = async () =>
+      (await scanArticles(f.remnote, "doc", "published")).sources.find((n) => n.remId === "note");
+    const source = await read();
+    if (!source) throw Error("missing source");
+    expect(await resolveArticleColumns(f.publisher, source)).toEqual([
+      { id: "other", title: "Third" },
+    ]);
+    const note = f.nodes.get("note") as ArticleRem;
+    note.tags = [
+      { tagRemId: "wrong", name: "Short" },
+      { tagRemId: "third", name: "Third" },
+    ];
+    expect((await read())?.columnTargets).toEqual([column]);
+    note.tags.push({ tagRemId: "short", name: "Short" });
+    expect((await read())?.columnTargets).toEqual(f.remnote.columnDocuments);
+    f.publisher.columnsForTags = async () => [];
+    await expect(resolveArticleColumns(f.publisher, source)).rejects.toThrow("column");
+    const { archiveArticle } = await import("./remnote-zhihu.js");
+    await archiveArticle(f.remnote, "doc", {
+      source,
+      stage: "verified",
+      columnId: "other",
+      columnIds: ["other"],
+      slot: "manual",
+      title: "New",
+      html: "body",
+      text: "body",
+      format: "[]",
+    });
+    const bucket = f.nodes.get(note.parentRemId as string);
+    expect(bucket).toMatchObject({ title: "已发布", parentRemId: "third" });
+    expect(note.title).toBe("New");
+  });
+  it("resolves an external column tag by ID and defers its archive bucket until verified", async () => {
+    const f = unified();
+    const column = { documentRemId: "third", id: "other", title: "Third" };
+    f.remnote.columnDocuments?.push(column);
+    f.nodes.set("third", { remId: "third", title: "Third", remType: "document" });
+    const root = f.nodes.get("external") as ArticleRem;
+    root.tags = [{ tagRemId: "third", name: "Third" }];
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    const source = scan.sources.find((s) => s.remId === "external");
+    if (!source) throw Error("external document not scanned");
+    expect(source.columnTargets).toEqual([column]);
+    expect(source.tagTrigger?.triggerTagRemId).toBe("third");
+    expect([...f.nodes.values()].some((n) => n.parentRemId === "third")).toBe(false);
+    const { archiveArticle } = await import("./remnote-zhihu.js");
+    await archiveArticle(f.remnote, "doc", {
+      source,
+      stage: "verified",
+      columnId: "other",
+      columnIds: ["other"],
+      slot: "manual",
+      title: "External title",
+      html: "body",
+      text: "body",
+      format: "[]",
+    });
+    expect(root.parentRemId).toBe("elsewhere");
+    expect(f.nodes.get(root.tags?.[0]?.tagRemId ?? "")).toMatchObject({
+      title: "已发布",
+      parentRemId: "third",
+    });
+  });
+  it("does not grant a type exception to a configured queue without a matching column", async () => {
+    const f = unified();
+    f.remnote.columnDocuments = [];
+    expect((await scanArticles(f.remnote, "doc", "published")).sources.map((n) => n.remId)).toEqual(
+      ["external", "short-doc"],
+    );
+  });
   it.each(["text", "concept", "descriptor", "dailyDocument"])(
     "allows %s only directly under the secondary document",
     async (remType) => {
