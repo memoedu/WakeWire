@@ -11,6 +11,49 @@ import { RemNoteMcp } from "./remnote-todo-cli.js";
 import { type ArticleRem, type ArticleState, runArticles } from "./remnote-zhihu.js";
 import { ArticleRemNoteMcp } from "./remnote-zhihu-cli.js";
 
+it("checks both live library identities, idle status and any pinned guards before date removal", async () => {
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  const root = { remId: "bin", title: "trash", remType: "document" };
+  const general = { connected: true, knowledgeBaseId: "kb", acceptWriteOperations: true };
+  const bulk = { connected: true, kbId: "kb", busy: false };
+  const replies: Record<string, unknown> = {
+    remnote_status: general,
+    bulk_import_status: bulk,
+    remnote_search: { results: [root] },
+    remnote_read_note: root,
+  };
+  class Probe extends ArticleRemNoteMcp {
+    protected override async call(name: string) {
+      return replies[name];
+    }
+  }
+  try {
+    const reader = new Probe();
+    await reader.connect("http://localhost/mcp", "kb");
+    expect(await reader.dateTrash()).toBe("bin");
+    for (const invalid of [
+      { kbId: "other" },
+      { busy: true },
+      { connected: false },
+      { kbWriteGuard: { expectedKbId: "kb", writesAllowed: false } },
+    ]) {
+      replies.bulk_import_status = { ...bulk, ...invalid };
+      await expect(reader.dateTrash()).rejects.toThrow();
+    }
+    const kbWriteGuard = { expectedKbId: "kb", writesAllowed: true };
+    replies.bulk_import_status = { ...bulk, kbWriteGuard };
+    await expect(reader.dateTrash()).rejects.toThrow("guard_mismatch");
+    replies.remnote_status = { ...general, kbWriteGuard };
+    expect(await reader.dateTrash()).toBe("bin");
+    replies.remnote_status = { ...general, kbWriteGuard, knowledgeBaseId: "other" };
+    await expect(reader.dateTrash()).rejects.toThrow();
+    replies.remnote_search = { results: [root, root] };
+    await expect(reader.dateTrash()).rejects.toThrow("ambiguous");
+  } finally {
+    connect.mockRestore();
+  }
+});
+
 it("isolates only a confirmed non-Document link error in queue metadata", async () => {
   const reader = new ArticleRemNoteMcp();
   const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();

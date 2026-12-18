@@ -231,15 +231,22 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
       trash.remType !== "document"
     )
       throw Error("draft_date_trash_changed");
-    const status = z
-      .object({
-        connected: z.literal(true),
-        acceptWriteOperations: z.literal(true),
-        knowledgeBaseId: z.string(),
-      })
+    // Windows loopback reports the two live identities separately. Guarded
+    // deployments additionally report the pinned write policy on both routes.
+    const live = z.object({
+      connected: z.literal(true),
+      kbWriteGuard: z
+        .object({ expectedKbId: z.literal(this.boundKb), writesAllowed: z.literal(true) })
+        .optional(),
+    });
+    const general = live
+      .extend({ acceptWriteOperations: z.literal(true), knowledgeBaseId: z.literal(this.boundKb) })
       .parse(await this.call("remnote_status", {}));
-    if (status.knowledgeBaseId !== this.boundKb) throw Error("RemNote knowledge base changed");
-    await this.verifyIdleKnowledgeBase(this.boundKb);
+    const bulk = live
+      .extend({ kbId: z.literal(this.boundKb), busy: z.literal(false) })
+      .parse(await this.call("bulk_import_status", {}));
+    if (Boolean(general.kbWriteGuard) !== Boolean(bulk.kbWriteGuard))
+      throw Error("draft_date_guard_mismatch");
     return id;
   }
   private boundKb: string | undefined;
