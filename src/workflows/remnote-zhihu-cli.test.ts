@@ -39,6 +39,7 @@ it("isolates only a confirmed non-Document link error in queue metadata", async 
               parentId: key === "queue" ? null : "queue",
               children: key === "queue" ? ["before", "bad", "after"] : [],
               meta: { document },
+              text: [{ i: "m", text: "%%blocked" }],
             },
           ],
         });
@@ -53,6 +54,11 @@ it("isolates only a confirmed non-Document link error in queue metadata", async 
     expect(children.map((n) => n.remId)).toEqual(["before", "bad", "after"]);
     expect(children[1]).toMatchObject({ title: "", remType: "text" });
     await expect(reader.children("body")).rejects.toThrow("unsafe link");
+    reader.columnDocuments = [{ documentRemId: "queue", id: "col", title: "Column" }];
+    expect((await reader.queueChildren("queue"))[1]).toMatchObject({
+      title: "",
+      unreadableMarkedRoot: true,
+    });
     document = true;
     await expect(reader.queueChildren("queue")).rejects.toThrow("unsafe link");
     wrongKb = true;
@@ -65,6 +71,40 @@ it("isolates only a confirmed non-Document link error in queue metadata", async 
   }
 });
 
+it("selects exact unique Document titles across MCP pages and rejects duplicates", async () => {
+  const reader = new ArticleRemNoteMcp();
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  let duplicate = false;
+  const call = vi
+    .spyOn(Client.prototype, "callTool")
+    .mockImplementation(async ({ name, arguments: args }) => {
+      const structuredContent =
+        name === "remnote_status"
+          ? { knowledgeBaseId: "kb" }
+          : args?.cursor
+            ? { results: [{ remId: "valid", remType: "document", title: "Title" }] }
+            : {
+                results: [
+                  { remId: "other", remType: "document", title: "Title extra" },
+                  { remId: "wrong", remType: duplicate ? "document" : "concept", title: "Title" },
+                ],
+                hasMore: true,
+                nextCursor: "next",
+              };
+      return { content: [], structuredContent };
+    });
+  const publisher = { managedColumns: async () => [{ title: "Title", id: "one" }] };
+  try {
+    await reader.connect("http://localhost/mcp", "kb");
+    await reader.discoverColumns(publisher);
+    expect(reader.columnDocuments).toEqual([{ documentRemId: "valid", id: "one", title: "Title" }]);
+    duplicate = true;
+    await expect(reader.discoverColumns(publisher)).rejects.toThrow("ambiguous");
+  } finally {
+    call.mockRestore();
+    connect.mockRestore();
+  }
+});
 it("runs the external tag workflow through a real MCP HTTP transport without moving the source", async () => {
   const nodes = new Map<string, ArticleRem>([
     ["doc", { remId: "doc", title: "Publication Document", remType: "document" }],

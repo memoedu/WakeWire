@@ -2,13 +2,20 @@ import crypto from "node:crypto";
 import { allChildren, losslessTitle, type RemNode, type RemNoteReader } from "./remnote-todo.js";
 
 export interface ArticleRem extends RemNode {
+  unreadableMarkedRoot?: true;
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
 export interface ArticleBinding {
   documentRemId: string;
   publishedTagRemId: string;
 }
+export interface ColumnDocument {
+  documentRemId: string;
+  id: string;
+  title: string;
+}
 export interface ArticleReader extends RemNoteReader {
+  columnDocuments?: ColumnDocument[];
   secondary?: ArticleBinding | undefined;
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
@@ -32,6 +39,8 @@ export interface ArticleNode extends ArticleRem {
   publicationDraft?: true;
 }
 export interface ArticleSource {
+  columnParent?: ColumnDocument;
+  columnTargets?: ColumnDocument[];
   archiveBinding?: ArticleBinding;
   remId: string;
   parentRemId: string;
@@ -40,7 +49,7 @@ export interface ArticleSource {
   aiGeneratedTagRemId?: string;
   nativeRichText?: boolean;
   omittedRedRemIds?: string[];
-  tagTrigger?: { triggerTagRemId: string; publishedTagRemId: string };
+  tagTrigger?: { triggerTagRemId: string; publishedTagRemId?: string | undefined };
 }
 export interface ArticleReceipt {
   publishedEpoch?: number;
@@ -151,8 +160,29 @@ export async function resolveArticleColumns(
   publisher: ArticlePublisher,
   source: ArticleSource,
 ): Promise<Array<{ id: string; title: string }> | undefined> {
-  if (!publisher.columnsForTags) return undefined;
-  return publisher.columnsForTags([...new Set(source.nodes[0]?.tags?.map((tag) => tag.name))]);
+  if (!publisher.columnsForTags) {
+    if (source.columnParent || source.columnTargets?.length)
+      throw new Error("column routing unavailable");
+    return undefined;
+  }
+  const targets = source.columnTargets;
+  const names = targets?.map((c) => c.title) ?? source.nodes[0]?.tags?.map((tag) => tag.name);
+  const columns = await publisher.columnsForTags([...new Set(names)]);
+  if (
+    targets &&
+    !sameColumnIds(
+      columns.map((c) => c.id),
+      targets.map((c) => c.id),
+    )
+  )
+    throw new Error("article column identities changed");
+  for (const expected of [
+    ...(targets ?? []),
+    ...(source.columnParent ? [source.columnParent] : []),
+  ])
+    if (!columns.some((c) => c.id === expected.id && c.title === expected.title))
+      throw new Error("article column changed or missing");
+  return columns;
 }
 
 export async function saveReviewDraft(options: {
@@ -497,7 +527,8 @@ export async function snapshotArticle(
   };
 }
 
-function hasTag(node: ArticleRem, tagRemId: string): boolean {
+function hasTag(node: ArticleRem, tagRemId: string | undefined): boolean {
+  if (!tagRemId) return false;
   return node.tags?.some((tag) => tag.tagRemId === tagRemId) ?? false;
 }
 
@@ -534,6 +565,45 @@ export function documentSource(source: ArticleSource): boolean {
   return root?.remId === source.remId && root.remType === "document";
 }
 
+function columnRootType(type: string | undefined): boolean {
+  return type === "text" || type === "concept" || type === "descriptor" || type === "dailyDocument";
+}
+
+// Publication uses the frozen physical route. resolveArticleColumns independently
+// verifies the account, exact column identities and titles before submission.
+export function eligibleArticleSource(
+  source: ArticleSource,
+  current: ArticleSource = source,
+): boolean {
+  if (source.remId !== current.remId) return false;
+  if (documentSource(source) && documentSource(current)) return true;
+  const parent = source.columnParent;
+  if (
+    !parent?.documentRemId ||
+    !parent.id ||
+    !parent.title ||
+    !source.columnTargets?.some(
+      (c) =>
+        c.documentRemId === parent.documentRemId && c.id === parent.id && c.title === parent.title,
+    )
+  )
+    return false;
+  const root = source.nodes[0];
+  if (!root || !columnRootType(root.remType) || !articleMarker(root.title)) return false;
+  return [source, current].every((snapshot) => {
+    const node = snapshot.nodes[0];
+    return (
+      !snapshot.tagTrigger &&
+      snapshot.parentRemId === parent.documentRemId &&
+      node?.remId === source.remId &&
+      node.parentRemId === parent.documentRemId &&
+      node.remType === root.remType &&
+      articleMarker(node.title) === articleMarker(root.title) &&
+      isPublicationDraft(snapshot) === (articleMarker(node.title) === "%%")
+    );
+  });
+}
+
 export async function scanArticles(
   remnote: ArticleReader,
   documentRemId: string,
@@ -548,41 +618,45 @@ export async function scanArticles(
   taggedAwaitingMarker?: number;
 }> {
   const secondary = remnote.secondary;
-  const first = await scanBinding(
-    remnote,
-    documentRemId,
-    publishedTagRemId,
-    aiGeneratedTagRemId,
-    secondary?.documentRemId,
-  );
-  if (!secondary) return first;
-  if (
-    !publishedTagRemId ||
-    new Set([
-      documentRemId,
-      publishedTagRemId,
-      secondary.documentRemId,
-      secondary.publishedTagRemId,
-    ]).size !== 4
-  )
-    throw new Error("invalid unified article bindings");
-  const second = await scanBinding(
-    remnote,
-    secondary.documentRemId,
-    secondary.publishedTagRemId,
-    aiGeneratedTagRemId,
-    documentRemId,
-  );
-  for (const source of [...second.sources, ...second.promotions]) source.archiveBinding = secondary;
-  // Two competing archive routes or overlapping bodies require a human choice.
-  const blocked = new Set([...first.blocked, ...second.blocked]);
+  const bindings = new Map<string, string | undefined>([[documentRemId, publishedTagRemId]]);
+  if (secondary) {
+    if (
+      !publishedTagRemId ||
+      new Set([
+        documentRemId,
+        publishedTagRemId,
+        secondary.documentRemId,
+        secondary.publishedTagRemId,
+      ]).size !== 4
+    )
+      throw new Error("invalid unified article bindings");
+    bindings.set(secondary.documentRemId, secondary.publishedTagRemId);
+  }
+  const columns = remnote.columnDocuments;
+  for (const column of columns ?? []) {
+    if (!bindings.has(column.documentRemId)) bindings.set(column.documentRemId, undefined);
+  }
+  const scans = [];
+  const roots = new Set(bindings.keys());
+  for (const [id, done] of bindings) {
+    const column = columns?.find((c) => c.documentRemId === id);
+    const scan = await scanBinding(remnote, id, done, aiGeneratedTagRemId, roots, column);
+    for (const source of [...scan.sources, ...scan.promotions]) {
+      if (secondary && id === secondary.documentRemId) source.archiveBinding = secondary;
+      if (columns)
+        source.columnTargets = columns.filter(
+          (c) =>
+            c.documentRemId === source.columnParent?.documentRemId ||
+            source.nodes[0]?.tags?.some((tag) => tag.tagRemId === c.documentRemId),
+        );
+    }
+    scans.push(scan);
+  }
+  const sources = scans.flatMap((scan) => scan.sources);
+  const promotions = scans.flatMap((scan) => scan.promotions);
+  const blocked = new Set(scans.flatMap((scan) => scan.blocked));
   const owners = new Map<string, string>();
-  for (const source of [
-    ...first.sources,
-    ...first.promotions,
-    ...second.sources,
-    ...second.promotions,
-  ]) {
+  for (const source of [...sources, ...promotions]) {
     for (const node of source.nodes) {
       const other = owners.get(node.remId);
       if (other) {
@@ -593,21 +667,22 @@ export async function scanArticles(
     }
   }
   return {
-    sources: [...first.sources, ...second.sources].filter((s) => !blocked.has(s.remId)),
-    promotions: [...first.promotions, ...second.promotions].filter((s) => !blocked.has(s.remId)),
+    sources: sources.filter((s) => !blocked.has(s.remId)),
+    promotions: promotions.filter((s) => !blocked.has(s.remId)),
     blocked: [...blocked],
-    nodeCount: first.nodeCount + second.nodeCount,
-    taggedCount: first.taggedCount + second.taggedCount,
-    taggedAwaitingMarker: first.taggedAwaitingMarker + second.taggedAwaitingMarker,
+    nodeCount: scans.reduce((sum, s) => sum + s.nodeCount, 0),
+    taggedCount: scans.reduce((sum, s) => sum + s.taggedCount, 0),
+    taggedAwaitingMarker: scans.reduce((sum, s) => sum + s.taggedAwaitingMarker, 0),
   };
 }
 
 async function scanBinding(
   remnote: ArticleReader,
   documentRemId: string,
-  publishedTagRemId?: string,
-  aiGeneratedTagRemId?: string,
-  otherDocument?: string,
+  publishedTagRemId: string | undefined,
+  aiGeneratedTagRemId: string | undefined,
+  roots: Set<string>,
+  column: ColumnDocument | undefined,
 ) {
   const document = await remnote.read(documentRemId);
   if (document.remType !== "document") throw new Error("configured source is no longer a Document");
@@ -617,6 +692,8 @@ async function scanBinding(
   const seen = new Set<string>();
   let taggedCount = 0;
   let taggedAwaitingMarker = 0;
+  if (column && (document.remId !== column.documentRemId || document.title !== column.title))
+    throw new Error("column Document changed");
   const direct = await queueChildren(remnote, documentRemId);
   const writing = direct.filter((node) => node.title === WRITING_BUCKET);
   if (writing.length > 1 || writing[0]?.remType === "portal")
@@ -627,14 +704,24 @@ async function scanBinding(
         throw new Error("source scan contains duplicate or nonphysical children");
       seen.add(child.remId);
       if (seen.size > 20000) throw new Error("source exceeds safety bounds");
+      if (column && parent === documentRemId && child.unreadableMarkedRoot) {
+        blocked.push(child.remId);
+        continue;
+      }
       const marker = articleMarker(child.title);
       const promoting = parent !== documentRemId;
       if (!marker || (promoting && marker !== "%")) continue;
-      if (child.remType !== "document") continue;
+      if (child.remType !== "document" && (promoting || !column || !columnRootType(child.remType)))
+        continue;
       try {
         const source = await snapshotArticle(remnote, child.remId, false, aiGeneratedTagRemId);
+        if (column) {
+          source.columnParent = column;
+          source.columnTargets = [column];
+        }
         if (
-          !documentSource(source) ||
+          !eligibleArticleSource(source) ||
+          source.nodes[0]?.remType !== child.remType ||
           source.parentRemId !== parent ||
           articleMarker(source.nodes[0]?.title ?? "") !== marker
         )
@@ -649,10 +736,13 @@ async function scanBinding(
   };
   await visit(documentRemId, direct);
   if (writing[0]) await visit(writing[0].remId, await queueChildren(remnote, writing[0].remId));
-  if (publishedTagRemId) {
+  if (publishedTagRemId || column) {
+    const buckets = direct.filter((n) => n.title === "已发布");
+    if (!publishedTagRemId && buckets.length > 1) throw new Error("ambiguous column archive");
+    const done = publishedTagRemId ?? buckets[0]?.remId;
     if (!remnote.tagged || !remnote.updateTags)
       throw new Error("tag source capabilities are unavailable");
-    await validatePublishedTag(remnote, documentRemId, publishedTagRemId);
+    if (done) await validatePublishedTag(remnote, documentRemId, done);
     const tagged = new Map<string, ArticleRem>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
@@ -677,7 +767,7 @@ async function scanBinding(
             node.remType === "document" &&
             articleMarker(node.title) &&
             hasTag(node, documentRemId) &&
-            !hasTag(node, publishedTagRemId),
+            !hasTag(node, done),
         )
         .map((node) => node.remId),
     );
@@ -685,18 +775,18 @@ async function scanBinding(
     taggedAwaitingMarker = [...tagged.values()].filter(
       (node) =>
         hasTag(node, documentRemId) &&
-        !hasTag(node, publishedTagRemId) &&
+        !hasTag(node, done) &&
         node.remType === "document" &&
         !articleMarker(node.title),
     ).length;
     for (const id of [...eligible].sort()) {
       try {
-        if (id === documentRemId || id === otherDocument) continue;
+        if (roots.has(id)) continue;
         let parent = tagged.get(id)?.parentRemId;
         const ancestors = new Set<string>([id]);
         let excluded = false;
         while (parent) {
-          if (parent === documentRemId || parent === otherDocument) {
+          if (roots.has(parent)) {
             excluded = true;
             break;
           }
@@ -724,10 +814,10 @@ async function scanBinding(
           !documentSource(source) ||
           !articleMarker(root.title) ||
           !hasTag(root, documentRemId) ||
-          hasTag(root, publishedTagRemId)
+          hasTag(root, done)
         )
           throw new Error("tag source changed during scan");
-        source.tagTrigger = { triggerTagRemId: documentRemId, publishedTagRemId };
+        source.tagTrigger = { triggerTagRemId: documentRemId, publishedTagRemId: done };
         sources.push(source);
       } catch (error) {
         if (!(error instanceof RedArticleTitle)) blocked.push(id);
@@ -853,6 +943,25 @@ export async function archiveArticle(
     await validatePublishedTag(remnote, binding.documentRemId, binding.publishedTagRemId);
     documentRemId = binding.documentRemId;
   }
+  const parent =
+    source.columnParent ??
+    source.columnTargets?.find((c) => c.documentRemId === source.tagTrigger?.triggerTagRemId);
+  if (parent) {
+    const doc = await remnote.read(parent.documentRemId);
+    if (
+      doc.remType !== "document" ||
+      doc.title !== parent.title ||
+      !remnote.columnDocuments?.some(
+        (c) =>
+          c.id === parent.id &&
+          c.documentRemId === parent.documentRemId &&
+          c.title === parent.title,
+      ) ||
+      (source.archiveBinding && documentRemId !== parent.documentRemId)
+    )
+      throw new Error("column archive binding changed");
+    documentRemId = parent.documentRemId;
+  }
   const current = await sourceSnapshot(remnote, source);
   if (current.fingerprint !== source.fingerprint)
     throw new Error("source changed after publication; archive paused");
@@ -863,12 +972,17 @@ export async function archiveArticle(
   if (root.title !== original.title && root.title !== cleared)
     throw new Error("source marker changed");
   if (source.tagTrigger && !draft) {
-    const { triggerTagRemId, publishedTagRemId } = source.tagTrigger;
+    const { triggerTagRemId } = source.tagTrigger;
     if (triggerTagRemId !== documentRemId || !remnote.updateTags)
       throw new Error("external tag route changed");
-    await validatePublishedTag(remnote, documentRemId, publishedTagRemId);
     if (current.parentRemId !== source.parentRemId)
       throw new Error("external source moved after publication");
+    if (!source.tagTrigger.publishedTagRemId && !parent)
+      throw new Error("unbound external archive");
+    const publishedTagRemId =
+      source.tagTrigger.publishedTagRemId ??
+      (await ensureArticleBucket(remnote, documentRemId, "已发布"));
+    await validatePublishedTag(remnote, documentRemId, publishedTagRemId);
     if (!hasTag(root, triggerTagRemId) && !hasTag(root, publishedTagRemId))
       throw new Error("external trigger removed before completion");
     const otherTags = (original.tags ?? []).filter(
@@ -1129,7 +1243,7 @@ export async function runArticles(options: {
   if (account.columnId !== options.columnId) throw new Error("publishing column changed");
   const fresh = await sourceSnapshot(remnote, source);
   if (
-    !documentSource(fresh) ||
+    !eligibleArticleSource(source, fresh) ||
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId ||
     articleMarker(fresh.nodes[0]?.title ?? "") !== articleMarker(source.nodes[0]?.title ?? "")
@@ -1307,7 +1421,7 @@ export async function adoptPublishedArticle(options: {
     );
   const fresh = await sourceSnapshot(remnote, source);
   if (
-    !documentSource(fresh) ||
+    !eligibleArticleSource(source, fresh) ||
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId
   )

@@ -148,6 +148,16 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual([call.args[1] for call in check.call_args_list], ['one', 'two'])
             self.assertEqual(client._get.call_args.args[1]['offset'], 2)
 
+    def test_discover_only_managed_columns_and_reject_duplicate_titles(self):
+        client = MagicMock()
+        client._get.return_value = {'data': [{'column': {'id': token, 'title': 'Title'}}
+                                             for token in ('one', 'two')], 'paging': {'is_end': True}}
+        with patch.object(adapter, 'check_column', side_effect=[{'columnTitle':'Title'}, ValueError('column_not_manageable')]):
+            self.assertEqual(adapter.columns_for_tags(client, 'author', None), [{'id':'one','title':'Title'}])
+        with patch.object(adapter, 'check_column', return_value={'columnTitle':'Title'}):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                adapter.columns_for_tags(client, 'author', None)
+
     def test_saved_draft_sends_complete_column_array_including_empty(self):
         client = MagicMock()
         client._content_publish.return_value = {'publish': {'id': '123'}}

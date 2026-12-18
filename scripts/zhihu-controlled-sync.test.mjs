@@ -43,6 +43,23 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ it('keeps the physical short root binding while synchronizing an automatic draft',async()=>{
+  const o=await fixture();
+  o.cfg.publishedTagRemId='done';
+  o.reader.secondary={documentRemId:'short',publishedTagRemId:'archived'};
+  o.reader.columnDocuments=[{documentRemId:'short',id:'col',title:'Short'}];
+  o.reader.tagged=async()=>({results:[]});o.reader.updateTags=async()=>{};
+  o.nodes.set('short',{remId:'short',title:'Short',remType:'document'});
+  o.nodes.set('archived',{remId:'archived',title:'已发布',parentRemId:'short'});
+  Object.assign(o.nodes.get('root'),{title:'%Original title',remType:'text',parentRemId:'short'});
+  const [source]=(await runtime.scanArticles(o.reader,'doc','done')).sources;
+  o.state.receipts=[];o.state.drafts=[{source,draftId:'123',reviewMode:'automatic',status:'ready'}];
+  o.remote.state='draft';o.drafts.set('123',{id:'123',state:'draft'});
+  o.sync.drafts.root={sourceBaseline:source,articleBaseline:o.remote};
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.calls.write).toBe(1);expect(o.calls.update).toBe(0);
+  expect(o.state.drafts[0].source.archiveBinding).toEqual(o.reader.secondary);
+ });
  it('retries a transient read only once and does not retry login or semantic failures',async()=>{
   let calls=0,pauses=0;const pause=async()=>{pauses++;};
   expect(await retrySyncRead(async()=>{if(calls++===0)throw Error('Zhihu client failed: HTTPError');return 'current';},pause)).toBe('current');

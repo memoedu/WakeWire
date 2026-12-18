@@ -173,6 +173,31 @@ async function fixture() {
 }
 
 describe("prepared Zhihu publication without RemNote", () => {
+  it("requires a matching column route and frozen marker for direct text submissions", async () => {
+    const f = await fixture();
+    const draft = f.state.drafts?.[0];
+    if (!draft) throw Error("missing draft");
+    const column = { documentRemId: "doc", id: "column", title: "Column" };
+    const opts = { ...f.options, manualSourceRemId: "source" };
+    f.publisher.columnsForTags = async () => [{ id: "column", title: "Column" }];
+    draft.columnIds = ["column"];
+    const root = draft.source.nodes[0] as RemNode;
+    root.remType = "text";
+    delete draft.reviewMode;
+    await expect(publishPreparedArticles(opts)).rejects.toThrow("manual publication");
+    draft.source.columnParent = column;
+    draft.source.columnTargets = [{ ...column, id: "different" }];
+    await expect(publishPreparedArticles(opts)).rejects.toThrow("manual publication");
+    draft.source.columnTargets = [column];
+    root.parentRemId = "elsewhere";
+    await expect(publishPreparedArticles(opts)).rejects.toThrow("manual publication");
+    root.parentRemId = "doc";
+    root.title = "Prepared article";
+    await expect(publishPreparedArticles(opts)).rejects.toThrow("manual publication");
+    root.title = "%Prepared article";
+    expect(f.posts()).toBe(0);
+    expect(await publishPreparedArticles(opts)).toMatchObject({ published: 1 });
+  });
   it("does not submit legacy non-Document snapshots, including explicit publication", async () => {
     const f = await fixture();
     const root = f.state.drafts?.[0]?.source.nodes[0] as RemNode;

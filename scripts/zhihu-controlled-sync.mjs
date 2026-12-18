@@ -26,7 +26,7 @@ export async function retrySyncRead(read,pause=ms=>new Promise(resolve=>setTimeo
  }
 }
 export async function auditControlled(o){
- const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft,documentSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
@@ -76,8 +76,13 @@ export async function auditControlled(o){
     base.articleBaseline=baselineArticle;o.saveSync();
    }
    let source=promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
-   if(!item.published||promotion)assert(documentSource(source),'sync_document_required');
+   const checkRoot=current=>{
+    if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
+   };
+   checkRoot(source);
    if(item.source.tagTrigger&&!promotion)source.tagTrigger=item.source.tagTrigger;
+   if(item.source.columnParent&&!promotion)source.columnParent=item.source.columnParent;
+   if(item.source.columnTargets&&!promotion)source.columnTargets=item.source.columnTargets;
    if(item.source.archiveBinding)source.archiveBinding=item.source.archiveBinding;
    if(promotion){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
@@ -96,6 +101,10 @@ export async function auditControlled(o){
     sync.operations[item.id]={stage:'pulling',bundle,sourceBefore:source,remote,decision:decision.direction};o.saveSync();
     await o.apply(decision.pullPlan,bundle);
     const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
+    checkRoot(fresh);
+    if(source.columnParent)fresh.columnParent=source.columnParent;
+    if(source.columnTargets)fresh.columnTargets=source.columnTargets;
+    if(source.archiveBinding)fresh.archiveBinding=source.archiveBinding;
     if(source.tagTrigger)fresh.tagTrigger=source.tagTrigger;
     assert(source.nodes.every(n=>fresh.nodes.some(f=>f.remId===n.remId)),'sync_original_identity_lost');
     if(decision.direction==='remote')await publisher.syncModel('verify',{source:fresh,before:source,article:remote});
@@ -130,7 +139,7 @@ export async function auditControlled(o){
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
    const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
-   if(!item.published||promotion)assert(documentSource(fresh),'sync_document_required');
+   checkRoot(fresh);
    if(promotion)assert(fresh.nodes[0].title===source.nodes[0].title,'sync_source_changed_during_review');
    if(!item.published){
     const cloud=await publisher.readDraft(item.id);
@@ -288,7 +297,7 @@ async function main(){
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit')await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);const result=action==='audit'?await auditControlled(options):action==='publish'?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):action==='publish'?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){

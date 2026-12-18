@@ -3,7 +3,7 @@ import {
   type ArticleReader,
   type ArticleReview,
   type ArticleState,
-  documentSource,
+  eligibleArticleSource,
   mentionIdentity,
   sameColumnIds,
   saveReviewDraft,
@@ -130,7 +130,7 @@ export async function auditArticles(options: {
         source.nativeRichText,
       );
       if (
-        !documentSource(fresh) ||
+        !eligibleArticleSource(source, fresh) ||
         fresh.fingerprint !== source.fingerprint ||
         fresh.parentRemId !== source.parentRemId
       )
