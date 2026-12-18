@@ -3,6 +3,7 @@ import {
   type ArticleReader,
   type ArticleReview,
   type ArticleState,
+  applyDraftDate,
   eligibleArticleSource,
   mentionIdentity,
   sameColumnIds,
@@ -15,6 +16,7 @@ import {
 export function reviewIssue(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   for (const [pattern, label] of [
+    [/draft_date/u, "初稿日期节点或回收位置未能核实，已暂停该篇送审。"],
     [/^sync_remnote/u, "RemNote 读取或连接失败，本轮同步与审核未完成，已保留既有草稿。"],
     [/^sync_/u, "双向同步存在待处理的冲突或格式问题，已保留双方内容，请查看同步反馈。"],
     [/knowledge base/u, "当前 RemNote 连接的是另一个知识库，目标文章库未连接。"],
@@ -108,6 +110,8 @@ export async function auditArticles(options: {
       const oldDraft = state.drafts?.find((d) => d.source.remId === source.remId);
       if (oldDraft && oldDraft.reviewMode !== "automatic" && oldDraft.status !== "published")
         throw new Error("manual review draft was preserved");
+      await applyDraftDate(options.remnote, source, state, options.now, options.save);
+      review.fingerprint = source.fingerprint;
       const prepared = await publisher.prepare(source.nodes);
       validateArticle(source, prepared, state);
       // This is a draft-only operation. The existing creation/write fences remain authoritative.

@@ -239,7 +239,12 @@ export async function publishPreparedArticles(options: {
   const source = draft.source;
   const prepared = await publisher.prepare(source.nodes);
   validateArticle(source, prepared, state);
-  const pending = await publisher.prepare(source.nodes, "待发布", draft.seriesLabel);
+  const pending = await publisher.prepare(
+    source.nodes,
+    "待发布",
+    draft.seriesLabel,
+    source.draftCompletedOn,
+  );
   if (
     pending.referenceVersion !== draft.referenceVersion ||
     prepared.referenceVersion !== draft.referenceVersion ||
@@ -275,7 +280,12 @@ export async function publishPreparedArticles(options: {
   })
     .format(options.currentTime?.() ?? options.now)
     .replaceAll("-", ".");
-  const stamped = await publisher.prepare(source.nodes, firstPublishedAt, seriesLabel);
+  const stamped = await publisher.prepare(
+    source.nodes,
+    firstPublishedAt,
+    seriesLabel,
+    source.draftCompletedOn,
+  );
   if (stamped.referenceVersion !== draft.referenceVersion)
     throw Error("reference_changed_review_required");
   if (mentionIdentity(stamped.mentionBindings) !== mentionIdentity(draft.mentionBindings))

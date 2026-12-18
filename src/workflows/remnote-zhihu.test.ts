@@ -7,7 +7,9 @@ import {
   type ArticleRem,
   type ArticleState,
   adoptPublishedArticle,
+  applyDraftDate,
   nextPublicationSlot,
+  parseDraftDate,
   publicationSlot,
   resolveArticleColumns,
   reviewSlot,
@@ -183,6 +185,89 @@ describe("RemNote to Zhihu publishing", () => {
       connect.mockRestore();
     }
   });
+  it.each([
+    ["26.11.21", "2026.11.21"],
+    [" 2.9 ", "2028.02.09"],
+    ["2.29", "2028.02.29"],
+    ["2024.02.29", "2024.02.29"],
+    ["2025.02.29", undefined],
+    ["26.4.31", undefined],
+    ["13.1", undefined],
+    ["0.1", undefined],
+    ["完成 11.21", undefined],
+    ["11.21 日", undefined],
+  ])("validates the entire date marker %s in Shanghai", (label, expected) => {
+    expect(parseDraftDate(label, new Date("2027-12-31T16:01:00Z"))).toBe(expected);
+  });
+  function dateFixture() {
+    const f = fixture();
+    f.remnote.secondary = { documentRemId: "short", publishedTagRemId: "archive" };
+    f.remnote.dateTrash = async () => "trash";
+    f.nodes.set("date", { remId: "date", parentRemId: "one", title: "11.21" });
+    const project = async (save?: () => void) => {
+      const source = await snapshotArticle(f.remnote, "one");
+      await applyDraftDate(f.remnote, source, f.state, f.options.now, save);
+      return source;
+    };
+    return { ...f, project };
+  }
+  it("projects a read-only preview and recovers a lost move reply without consuming a second date", async () => {
+    const f = dateFixture();
+    Object.assign(f.nodes.get("child") as RemNode, { title: "11.20" });
+    const preview = await f.project();
+    expect(preview.draftCompletedOn).toBe("2026.11.21");
+    expect(f.state.dateRemovals).toBeUndefined();
+    expect(f.nodes.get("date")?.parentRemId).toBe("one");
+    const move = f.remnote.move;
+    const attempt = vi.fn(async (...args: Parameters<typeof move>) => {
+      expect(JSON.parse(f.persisted()).dateRemovals[0].verified).toBe(false);
+      await move(...args);
+      throw Error("lost response");
+    });
+    f.remnote.move = attempt;
+    await expect(f.project(f.options.save)).rejects.toThrow("lost response");
+    f.options.now = new Date("2027-01-01");
+    for (let i = 0; i < 2; i++) {
+      const saved = await f.project(f.options.save);
+      expect(saved.draftCompletedOn).toBe("2026.11.21");
+      expect(saved.fingerprint).toBe(preview.fingerprint);
+    }
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(f.nodes.get("child")?.parentRemId).toBe("one");
+    expect(f.state.dateRemovals?.[0]?.verified).toBe(true);
+  });
+  it("ignores earlier, nested and hidden-tail lookalikes and unmarked sources", async () => {
+    const f = dateFixture();
+    f.nodes.set("tail", { remId: "tail", title: "ordinary", parentRemId: "one" });
+    f.nodes.set("nested", { remId: "nested", title: "26.11.22", parentRemId: "tail" });
+    expect((await f.project(f.options.save)).draftCompletedOn).toBeUndefined();
+    f.remnote.richText = async (id) => (id === "tail" ? null : [{ text: f.nodes.get(id)?.title }]);
+    expect((await f.project(f.options.save)).draftCompletedOn).toBeUndefined();
+    f.nodes.delete("tail");
+    Object.assign(f.nodes.get("one") as RemNode, { title: "unmarked" });
+    expect((await f.project(f.options.save)).draftCompletedOn).toBeUndefined();
+    expect(f.state.dateRemovals).toBeUndefined();
+  });
+  it("never moves descendants or a marker which ceased to be last", async () => {
+    const f = dateFixture();
+    f.nodes.set("extra", { remId: "extra", parentRemId: "date", title: "body" });
+    await expect(f.project(f.options.save)).rejects.toThrow("has_children");
+    f.nodes.delete("extra");
+    f.remnote.dateTrash = async () => {
+      f.nodes.set("extra", { remId: "extra", parentRemId: "one", title: "body" });
+      return "trash";
+    };
+    await expect(f.project(f.options.save)).rejects.toThrow("source changed");
+    expect(f.state.dateRemovals).toBeUndefined();
+    expect(f.nodes.get("date")?.parentRemId).toBe("one");
+  });
+  it("requires independent readback before allowing the draft", async () => {
+    const f = dateFixture();
+    f.remnote.move = vi.fn(async () => {});
+    for (let i = 0; i < 2; i++)
+      await expect(f.project(f.options.save)).rejects.toThrow("unconfirmed");
+    expect(f.remnote.move).toHaveBeenCalledTimes(1);
+  });
   function reviewFixture() {
     const f = fixture();
     const cloud = new Map<
@@ -253,10 +338,26 @@ describe("RemNote to Zhihu publishing", () => {
         remType: "text",
       });
       f.nodes.delete("two");
-      const opts = { ...f.audit, publishedTagRemId: "published" };
+      f.remnote.dateTrash = async () => "trash";
+      f.nodes.set("date", { remId: "date", parentRemId: "one", title: "26.11.21" });
+      const prepare = f.publisher.prepare;
+      f.publisher.prepare = async (rows, stamp, _series, date) => {
+        expect(f.nodes.get("date")?.parentRemId).toBe("trash");
+        expect(f.state.dateRemovals?.[0]?.verified).toBe(true);
+        const result = await prepare(rows);
+        if (stamp) {
+          expect(date).toBe("2026.11.21");
+          result.text += `初稿完成于 ${date}`;
+          result.html = `<p>${result.text}</p>`;
+        }
+        return result;
+      };
+      const { seriesStartDate: _, ...audit } = f.audit;
+      const opts = { ...audit, publishedTagRemId: "published" };
       expect(await auditArticles(opts)).toMatchObject({ approved: 1, blocked: 0, published: 0 });
       expect(await auditArticles(opts)).toMatchObject({ approved: 1, blocked: 0, published: 0 });
       expect(f.creations()).toBe(1);
+      expect(f.state.drafts?.[0]?.text).toBe("detail text初稿完成于 2026.11.21");
       expect(f.state.drafts?.[0]?.source.archiveBinding).toEqual(f.remnote.secondary);
       expect(f.posts()).toBe(0);
     },

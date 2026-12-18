@@ -8,6 +8,15 @@ spec=importlib.util.spec_from_file_location('sync_adapter',Path(__file__).with_n
 adapter=importlib.util.module_from_spec(spec);spec.loader.exec_module(adapter)
 FOOTER=re.compile(r'(<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p>)(<p(?:\s[^>]*)?>第\d+\s*篇\s*\|\s*day\s*\d+</p>)?<p(?:\s[^>]*)?>首次发布时间：(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}|待发布)</p>\s*$')
 
+DRAFT_FOOTER=re.compile(r'<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p><p(?:\s[^>]*)?>初稿完成于 (\d{4}\.\d{2}\.\d{2})</p>\s*$')
+
+def unified_body(article, expected):
+    html=article['content']
+    if not expected:return html,''
+    match=DRAFT_FOOTER.search(html)
+    if not match or match[1]!=expected:raise ValueError('sync_draft_date_changed')
+    return html[:match.start()],html[match.start():]
+
 def body(article):
     match=FOOTER.search(article['content'])
     if not match:raise ValueError('sync_publication_footer_unrecognized')
@@ -31,7 +40,8 @@ def article_plan(source,article,split=body):
 
 def main(request):
     action=request['action']
-    split = (lambda article: (article['content'], '')) if request.get('plainBody') else body
+    expected=request.get('draftCompletedOn')
+    split = (lambda article: unified_body(article,expected)) if request.get('plainBody') else body
     def project(source, article):
         return article_plan(source, article, split)
     if action=='reconcile':
@@ -39,7 +49,7 @@ def main(request):
         return reconcile(request,project,split)
     if action=='metadata':
         html,footer=split(request['article'])
-        if not footer:return {'body':html,'firstPublishedAt':None,'seriesLabel':None}
+        if not footer or request.get("plainBody"):return {'body':html,'firstPublishedAt':None,'seriesLabel':None}
         match=FOOTER.search(request['article']['content'])
         series=re.search(r'第\d+\s*篇\s*\|\s*day\s*\d+',footer)
         return {'body':html,'firstPublishedAt':match[3],'seriesLabel':series[0] if series else None}

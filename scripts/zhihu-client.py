@@ -63,7 +63,13 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, mentio
     return finish_prepared(result, first_published_at, mention_bindings, series_label)
 
 
-def finish_prepared(result, first_published_at, mention_bindings, series_label):
+def finish_prepared(result, first_published_at, mention_bindings, series_label, draft_completed_on=None):
+    if draft_completed_on is not None:
+        if (first_published_at is not None or series_label is not None or
+                not re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}", draft_completed_on)):
+            raise ValueError("article_draft_date_invalid")
+        datetime.strptime(draft_completed_on, "%Y.%m.%d")
+        result["html"] += '<p class="ztext-empty-paragraph"><br/></p><p>初稿完成于 ' + draft_completed_on + '</p>'
     if series_label is not None:
         if not isinstance(series_label, str) or not re.fullmatch(r"第[1-9]\d* 篇 \| day [1-9]\d*", series_label) or first_published_at is None:
             raise ValueError("article_series_footer_invalid")
@@ -521,7 +527,8 @@ def main(request):
                                              request.get("aiGeneratedTagRemId"), diagrams, worker)
             names = mention_names(base["html"])
             bindings = resolve_mentions(checked_client(), names, request.get("mentionBindings", [])) if names else []
-            result = finish_prepared(base, request.get("firstPublishedAt"), bindings, request.get("seriesLabel"))
+            result = finish_prepared(base, request.get("firstPublishedAt"), bindings, request.get("seriesLabel"),
+                                     request.get("draftCompletedOn"))
             if execution:
                 result["layoutExecution"] = execution
         return result

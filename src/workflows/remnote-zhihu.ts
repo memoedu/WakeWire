@@ -17,6 +17,7 @@ export interface ColumnDocument {
 export interface ArticleReader extends RemNoteReader {
   columnDocuments?: ColumnDocument[];
   secondary?: ArticleBinding | undefined;
+  dateTrash?(): Promise<string>;
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
   richText?(remId: string): Promise<Array<Record<string, unknown>> | null>;
@@ -39,6 +40,7 @@ export interface ArticleNode extends ArticleRem {
   publicationDraft?: true;
 }
 export interface ArticleSource {
+  draftCompletedOn?: string;
   columnParent?: ColumnDocument;
   columnTargets?: ColumnDocument[];
   archiveBinding?: ArticleBinding;
@@ -75,6 +77,7 @@ export interface ArticleReceipt {
   promotionSlot?: string;
 }
 export interface ArticleState {
+  dateRemovals?: DateRemoval[];
   receipts: ArticleReceipt[];
   drafts?: ArticleDraft[];
   previousDrafts?: ArticleDraft[];
@@ -226,7 +229,8 @@ export async function saveReviewDraft(options: {
       (!options.sourceRemId || candidate.remId === options.sourceRemId),
   );
   if (!source) throw new Error("no eligible marked source for draft preview");
-  const base = await publisher.prepare(source.nodes, "待发布");
+  await applyDraftDate(remnote, source, state, options.now, save);
+  const base = await publisher.prepare(source.nodes, "待发布", undefined, source.draftCompletedOn);
   let seriesLabel: string | undefined;
   if (options.seriesStartDate) {
     if (!publisher.seriesStats) throw new Error("series listing is unavailable");
@@ -359,6 +363,7 @@ export interface ArticlePublisher {
     nodes: ArticleNode[],
     firstPublishedAt?: string,
     seriesLabel?: string,
+    draftCompletedOn?: string,
   ): Promise<{
     title: string;
     html: string;
@@ -477,6 +482,119 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
       ),
     )
     .digest("hex");
+}
+
+export function parseDraftDate(title: string, now: Date): string | undefined {
+  const match = /^(?:(\d{2}|[1-9]\d{3})\.)?(\d{1,2})\.(\d{1,2})$/u.exec(title.trim());
+  if (!match) return;
+  const year = match[1]
+    ? match[1].length === 2
+      ? `20${match[1]}`
+      : match[1]
+    : new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", year: "numeric" }).format(now);
+  const iso = [year, String(match[2]).padStart(2, "0"), String(match[3]).padStart(2, "0")].join(
+    "-",
+  );
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso)
+    return iso.replaceAll("-", ".");
+}
+
+interface DateRemoval {
+  sourceId: string;
+  markerId: string;
+  title: string;
+  date: string;
+  trashId: string;
+  verified: boolean;
+}
+
+// Only for selected, marked articles. Without a save callback this projects a read-only preview.
+export async function applyDraftDate(
+  reader: ArticleReader,
+  source: ArticleSource,
+  state: ArticleState,
+  now: Date,
+  save?: () => void,
+) {
+  const root = source.nodes[0];
+  if (!reader.secondary || !root || !articleMarker(root.title)) return;
+  let record = state.dateRemovals?.find((r) => r.sourceId === source.remId);
+  if (record?.verified) {
+    // Do not consume another date exposed by removing the last child.
+    source.draftCompletedOn = record.date;
+    return;
+  }
+  if (!record) {
+    const last = source.nodes.findLast((n) => n.depth === 1);
+    if (
+      !last ||
+      last.parentRemId !== source.remId ||
+      last.inlineRefs?.length ||
+      (last.headline ?? last.title).trim() !== last.title.trim()
+    )
+      return;
+    const date = parseDraftDate(last.title, now);
+    if (!date) return;
+    // Rendering can omit entire red subtrees. Physical order is authoritative.
+    const tail = async () => (await allChildren(reader, source.remId)).at(-1)?.remId;
+    if ((await tail()) !== last.remId) return;
+    if (last !== source.nodes.at(-1) || (await allChildren(reader, last.remId)).length)
+      throw Error("draft_date_has_children");
+    if (save) {
+      if (!reader.dateTrash) throw Error("draft_date_trash_unavailable");
+      const trashId = await reader.dateTrash();
+      const parent = await reader.read(source.remId);
+      const marker = await reader.read(last.remId);
+      if (
+        parent.remId !== source.remId ||
+        parent.title !== root.title ||
+        (parent.parentRemId ?? "") !== source.parentRemId ||
+        JSON.stringify(parent.tags) !== JSON.stringify(root.tags) ||
+        marker.remId !== last.remId ||
+        marker.parentRemId !== source.remId ||
+        marker.title !== last.title ||
+        marker.headline !== last.headline ||
+        marker.media?.length ||
+        marker.inlineRefs?.length ||
+        (await allChildren(reader, last.remId)).length ||
+        (await tail()) !== last.remId
+      )
+        throw Error("source changed before draft date removal");
+      record = {
+        sourceId: source.remId,
+        markerId: last.remId,
+        title: last.title,
+        date,
+        trashId,
+        verified: false,
+      };
+      state.dateRemovals ??= [];
+      state.dateRemovals.push(record);
+      save();
+      await reader.move(last.remId, trashId, source.remId);
+    }
+    source.nodes.pop();
+    source.fingerprint = fingerprint(source.nodes, source.aiGeneratedTagRemId);
+    source.draftCompletedOn = date;
+  }
+  if (record) {
+    // A lost response is resolved by reads only, never by replaying the move.
+    const moved = await reader.read(record.markerId);
+    if (
+      moved.remId !== record.markerId ||
+      moved.parentRemId !== record.trashId ||
+      moved.title !== record.title ||
+      (await allChildren(reader, record.sourceId)).some((n) => n.remId === moved.remId) ||
+      source.nodes.some((n) => n.remId === moved.remId)
+    )
+      throw Error("draft_date_removal_unconfirmed");
+    source.draftCompletedOn = record.date;
+    if (save) {
+      record.verified = true;
+      save();
+    }
+  }
 }
 
 export async function snapshotArticle(

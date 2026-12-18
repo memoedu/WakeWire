@@ -43,6 +43,33 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ it('updates an existing review even when only the date changes and keeps the date out of the source',async()=>{
+  const o=await fixture();
+  o.cfg.publishedTagRemId='done';
+  o.reader.secondary={documentRemId:'short',publishedTagRemId:'archived'};
+  o.reader.tagged=async()=>({results:[]});o.reader.updateTags=async()=>{};
+  o.nodes.set('short',{remId:'short',title:'Short',remType:'document'});
+  o.nodes.set('archived',{remId:'archived',title:'已发布',parentRemId:'short'});
+  Object.assign(o.nodes.get('root'),{title:'%Original title',parentRemId:'doc'});
+  const [source]=(await runtime.scanArticles(o.reader,'doc','done')).sources;
+  o.nodes.set('date',{remId:'date',title:'26.11.21',parentRemId:'root'});
+  o.reader.dateTrash=async()=>'trash';
+  o.reader.move=async(id,parent,expected)=>{expect(o.nodes.get(id).parentRemId).toBe(expected);o.nodes.get(id).parentRemId=parent;};
+  o.state.receipts=[];o.state.drafts=[{source,draftId:'123',reviewMode:'automatic',status:'ready'}];
+  o.remote.state='draft';o.drafts.set('123',{id:'123',state:'draft'});
+  o.sync.drafts.root={sourceBaseline:source,articleBaseline:o.remote};
+  o.decision={direction:'none'};
+  const prepare=o.publisher.prepare;
+  o.publisher.prepare=async(rows,stamp,series,date)=>prepare(rows,date);
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.calls.write).toBe(1);
+  expect(o.nodes.get('date').parentRemId).toBe('trash');
+  expect(o.state.drafts[0].text).toContain('2026.11.21');
+  expect(o.sync.drafts.root.sourceBaseline.fingerprint).toBe(source.fingerprint);
+  expect(o.sync.drafts.root.sourceBaseline.draftCompletedOn).toBe('2026.11.21');
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.calls.write).toBe(1);
+ });
  it('keeps the physical short root binding while synchronizing an automatic draft',async()=>{
   const o=await fixture();
   o.cfg.publishedTagRemId='done';
