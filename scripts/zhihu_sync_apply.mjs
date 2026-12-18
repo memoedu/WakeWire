@@ -10,6 +10,7 @@ assert(configFile&&bundle&&path.isAbsolute(configFile)&&path.isAbsolute(bundle),
 const dir=pathToFileURL(path.resolve(bundle)+path.sep);
 const read=name=>JSON.parse(fs.readFileSync(new URL(name,dir),'utf8'));
 const config=JSON.parse(fs.readFileSync(configFile,'utf8'));
+assert(!config.retired&&config.unified?.articlesEnabled!==false,'Article queue paused');
 const plans=read('pull-plan.json');
 const journalFile=new URL('pull-journal.json',dir);
 let journal=fs.existsSync(journalFile)?read('pull-journal.json'):{nodes:{},updates:{},moves:{}};

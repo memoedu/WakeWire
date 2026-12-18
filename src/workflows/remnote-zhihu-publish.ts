@@ -51,6 +51,7 @@ export async function recoverPreparedPublications(options: {
       )
         throw new Error("published article readback mismatch");
       receipt.url = actual.url;
+      if (actual.publishedEpoch) receipt.publishedEpoch = actual.publishedEpoch;
       receipt.stage = "verified";
       options.save();
       publications.push({ id: actual.id, title: actual.title, url: actual.url });

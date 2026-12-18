@@ -2,6 +2,7 @@ param(
     [string]$Config = 'D:\AppData\WakeWire\workflows\remnote-zhihu\config.json',
     [string]$TaskName = 'WakeWire - RemNote Zhihu Articles',
     [switch]$Disabled,
+    [switch]$Digest,
     [string]$RuntimeRoot = (Split-Path $PSScriptRoot -Parent),
     [string]$Pythonw = (Get-Command pythonw.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source,
     [string]$HiddenRunner = 'D:\Projects\DeveloperGovernance\run-hidden.pyw',
@@ -19,6 +20,10 @@ if ($existing -and (@($existing.Actions).Count -ne 1 -or
     throw 'Task name is already used by a different program.'
 }
 $arguments = '-NoLogo -NoProfile -WindowStyle Hidden -File "'+$runner+'" -Config "'+$Config+'"'
+if ($Digest) {
+    if ($TaskName -notmatch 'Digest' -or $UpdateActionOnly) { throw 'Use a separate digest task name.' }
+    $arguments += ' -Digest'
+}
 if ($UpdateActionOnly) {
     if (-not $existing -or $Disabled) { throw 'Action-only updates require an existing task and preserve its enabled state.' }
     Update-WakeWireRemNoteTaskAction -Task $existing -Arguments $arguments -WorkingDirectory $RuntimeRoot -Pythonw $Pythonw -HiddenRunner $HiddenRunner
@@ -27,7 +32,8 @@ if ($UpdateActionOnly) {
 $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
 $action = New-WakeWireRemNoteHiddenAction -PowerShell $pwsh -Arguments $arguments -WorkingDirectory $RuntimeRoot -Pythonw $Pythonw -HiddenRunner $HiddenRunner
 $now = Get-Date
-$triggers = @('09:30', '11:30', '15:30', '17:30', '20:30', '22:30' | ForEach-Object {
+$times = if ($Digest) { @('23:50', '00:05') } else { @('09:30', '11:30', '15:30', '17:30', '20:30', '22:30') }
+$triggers = @($times | ForEach-Object {
     $start = $now.Date.Add([TimeSpan]::Parse($_))
     if ($start -le $now) { $start = $start.AddDays(1) }
     New-ScheduledTaskTrigger -Daily -At $start
