@@ -1305,3 +1305,59 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.posts()).toBe(1);
   });
 });
+
+describe("unified article queue", () => {
+  function unified() {
+    const f = taggedFixture();
+    f.remnote.secondary = { documentRemId: "short", publishedTagRemId: "archived" };
+    f.nodes.set("short", { remId: "short", title: "Short", remType: "document" });
+    f.nodes.set("archived", { remId: "archived", title: "已发布", parentRemId: "short" });
+    f.nodes.set("old-note", {
+      remId: "old-note",
+      title: "%%plain",
+      parentRemId: "short",
+      remType: "text",
+    });
+    f.nodes.set("short-doc", {
+      remId: "short-doc",
+      title: "%Short",
+      parentRemId: "short",
+      remType: "document",
+    });
+    f.nodes.set("short-body", {
+      remId: "short-body",
+      title: "Independently complete body",
+      parentRemId: "short-doc",
+    });
+    return f;
+  }
+  it("combines both inputs without lifting ordinary notes or losing archive routing", async () => {
+    const f = unified();
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    expect(scan.sources.map((s) => s.remId)).toEqual(["external", "short-doc"]);
+    expect(scan.sources[1]?.archiveBinding).toEqual(f.remnote.secondary);
+    const source = scan.sources[1];
+    if (!source) throw Error("missing article");
+    const { archiveArticle } = await import("./remnote-zhihu.js");
+    await archiveArticle(f.remnote, "doc", {
+      source,
+      stage: "verified",
+      columnId: "",
+      columnIds: [],
+      slot: "manual",
+      title: "Short",
+      html: "body",
+      text: "body",
+      format: "[]",
+    });
+    expect(f.nodes.get("short-doc")?.parentRemId).toBe("archived");
+    expect(f.nodes.get("old-note")?.title).toBe("%%plain");
+  });
+  it("blocks duplicate external bindings instead of sending the same draft twice", async () => {
+    const f = unified();
+    f.nodes.get("external")?.tags?.push({ tagRemId: "short", name: "Short" });
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    expect(scan.sources.map((s) => s.remId)).toEqual(["short-doc"]);
+    expect(scan.blocked).toEqual(["external"]);
+  });
+});

@@ -252,6 +252,7 @@ def read_article(client, article_id):
     return {"id": str(article.get("id", "")), "authorId": article.get("author", {}).get("id", ""),
             "title": article.get("title", "") or "", "text": normalize(html), "format": format_structure(html),
             "columnIds": accepted_column_ids(article), "tableOfContents": catalog_setting(article),
+            "publishedEpoch": article.get("created"),
             "url": f"https://zhuanlan.zhihu.com/p/{article_id}"}
 
 
@@ -528,6 +529,9 @@ def main(request):
             return {**account, **(check_column(client, request["columnId"]) if request.get("columnId") else {})}
         if account["id"] != request["expectedAccountId"]:
             raise ValueError("zhihu_account_changed")
+        if action == "digest":
+            from zhihu_digest import run_digest
+            return run_digest(client, sys.modules[__name__], request)
         if action == "series":
             worker = request.get("seriesWorker")
             if worker:

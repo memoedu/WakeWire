@@ -36,7 +36,7 @@ export async function auditControlled(o){
  const eligible=new Set(scan.sources.map(s=>s.remId));
  const promotions=new Map(scan.promotions.map(s=>[s.remId,s]));
  const completed=new Set(state.receipts.map(r=>r.source.remId));
- const entries=[...state.receipts.filter(r=>['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
+ const entries=[...state.receipts.filter(r=>!r.legacyArchived&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
   ...(state.drafts??[]).filter(d=>d.draftId&&d.status!=='published'&&!completed.has(d.source.remId)&&d.reviewMode==='automatic'&&eligible.has(d.source.remId)).map(d=>({id:d.draftId,source:d.source,published:false,draft:d}))]
   .filter(item=>!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)));
  for(const item of entries){
@@ -78,6 +78,7 @@ export async function auditControlled(o){
    let source=promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
    if(!item.published||promotion)assert(documentSource(source),'sync_document_required');
    if(item.source.tagTrigger&&!promotion)source.tagTrigger=item.source.tagTrigger;
+   if(item.source.archiveBinding)source.archiveBinding=item.source.archiveBinding;
    if(promotion){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
     assert(atom(await publisher.syncModel('view',{article:remote}),item.receipt),'sync_baseline_cloud_changed');
@@ -257,7 +258,7 @@ export async function publishControlled(o){
 
 export async function seedControlled(o){
  o.sync.articles??={};o.sync.drafts??={};let seeded=0;
- const values=[...o.state.receipts.filter(r=>r.articleId&&['verified','archived'].includes(r.stage)).map(r=>({saved:r,id:r.articleId,published:true})),...(o.state.drafts??[]).filter(d=>d.draftId&&d.status==='ready').map(d=>({saved:d,id:d.draftId,published:false}))];
+ const values=[...o.state.receipts.filter(r=>!r.legacyArchived&&r.articleId&&['verified','archived'].includes(r.stage)).map(r=>({saved:r,id:r.articleId,published:true})),...(o.state.drafts??[]).filter(d=>d.draftId&&d.status==='ready').map(d=>({saved:d,id:d.draftId,published:false}))];
  for(const item of values){
   const key=item.published?item.id:item.saved.source.remId,collection=item.published?o.sync.articles:o.sync.drafts;
   if(collection[key])continue;
@@ -280,6 +281,8 @@ async function main(){
  const state=read(stateFile),sync=fs.existsSync(syncFile)?read(syncFile):{version:2,articles:{},drafts:{}};sync.version=2;
  const atomic=(file,value)=>{const temp=file+`.${process.pid}.tmp`;const fd=fs.openSync(temp,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(temp,file);};
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
+ if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
+ reader.secondary=cfg.unified?.secondary;
  const options={cfg,state,sync,publisher,reader,slot,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   currentSlot:()=>publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},

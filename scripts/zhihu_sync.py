@@ -13,8 +13,8 @@ def body(article):
     if not match:raise ValueError('sync_publication_footer_unrecognized')
     return article['content'][:match.start()],article['content'][match.start():]
 
-def article_plan(source,article):
-    html,footer=body(article)
+def article_plan(source,article,split=body):
+    html,footer=split(article)
     plan=plan_article(source,html)
     root=source['nodes'][0]
     title=article['title']
@@ -26,11 +26,15 @@ def article_plan(source,article):
 
 def main(request):
     action=request['action']
+    split = (lambda article: (article['content'], '')) if request.get('plainBody') else body
+    def project(source, article):
+        return article_plan(source, article, split)
     if action=='reconcile':
         from zhihu_sync_merge import reconcile
-        return reconcile(request,article_plan,body)
+        return reconcile(request,project,split)
     if action=='metadata':
-        html,footer=body(request['article'])
+        html,footer=split(request['article'])
+        if not footer:return {'body':html,'firstPublishedAt':None,'seriesLabel':None}
         match=FOOTER.search(request['article']['content'])
         series=re.search(r'第\d+\s*篇\s*\|\s*day\s*\d+',footer)
         return {'body':html,'firstPublishedAt':match[3],'seriesLabel':series[0] if series else None}
@@ -49,12 +53,12 @@ def main(request):
             n.get('richText')!=old[n['remId']].get('richText') or n.get('inlineRefs',[])!=old[n['remId']].get('inlineRefs',[]) or
             (n['depth'] and n['parentRemId']!=old[n['remId']]['parentRemId']) for n in source['nodes']):
             raise ValueError('sync_local_changes_require_reconciliation')
-        return article_plan(source,request['article'])
+        return project(source,request['article'])
     if action=='verify':
         source,before=request['source'],request['before']
         if not {n['remId'] for n in before['nodes']}.issubset(n['remId'] for n in source['nodes']):
             raise ValueError('sync_original_identity_lost')
-        plan=article_plan(source,request['article'])
+        plan=project(source,request['article'])
         if plan['changes']:raise ValueError('sync_readback_content_or_hierarchy_mismatch')
         rendered=adapter.prepare_layout(source['nodes'],ai_generated_tag_rem_id=source.get('aiGeneratedTagRemId'))['html']
         _,expected_gaps=rows_from_html(rendered)
