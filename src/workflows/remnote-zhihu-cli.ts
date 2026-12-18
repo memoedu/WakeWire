@@ -6,6 +6,7 @@ import { z } from "zod";
 import { allChildren } from "./remnote-todo.js";
 import { RemNoteMcp, UnsafeLinkReadError } from "./remnote-todo-cli.js";
 import {
+  type ArticleBinding,
   type ArticleDraft,
   type ArticleNode,
   type ArticlePublisher,
@@ -50,6 +51,15 @@ const Config = z
   .object({
     documentRemId: z.string().regex(/^[A-Za-z0-9_-]+$/u),
     documentTitle: z.string().optional(),
+    retired: z.boolean().optional(),
+    unified: z
+      .object({
+        articlesEnabled: z.boolean(),
+        digestEnabled: z.boolean(),
+        secondary: z.object({ documentRemId: ColumnId, publishedTagRemId: ColumnId }),
+      })
+      .strict()
+      .optional(),
     knowledgeBaseId: z.string().min(1).optional(),
     mcpUrl: z.url(),
     python: z.string().min(1),
@@ -113,6 +123,17 @@ const Config = z
   })
   .refine(
     (config) =>
+      !config.unified ||
+      Boolean(
+        config.columnRouting === "tags" &&
+          config.publishedTagRemId &&
+          config.knowledgeBaseId &&
+          !config.seriesWorker,
+      ),
+    "unified queue requires bound tag routing",
+  )
+  .refine(
+    (config) =>
       config.columnRouting === "tags"
         ? !config.columnId && !config.seriesStartDate && config.requirePreflight === true
         : Boolean(config.columnId),
@@ -133,6 +154,7 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  secondary?: ArticleBinding;
   private boundKb: string | undefined;
   override async connect(url: string, knowledgeBaseId?: string): Promise<void> {
     this.boundKb = undefined;
@@ -364,6 +386,7 @@ export class ZhihuPublisher implements ArticlePublisher {
       child.stdin.end(
         JSON.stringify({
           action,
+          plainBody: Boolean(this.config.unified),
           snapshotPath: this.config.cookieSnapshot,
           expectedAccountId: this.config.accountId,
           columnId: this.config.columnId,
@@ -387,8 +410,8 @@ export class ZhihuPublisher implements ArticlePublisher {
   }> {
     return this.call("prepare", {
       nodes,
-      ...(firstPublishedAt ? { firstPublishedAt } : {}),
-      ...(seriesLabel ? { seriesLabel } : {}),
+      ...(firstPublishedAt && !this.config.unified ? { firstPublishedAt } : {}),
+      ...(seriesLabel && !this.config.unified ? { seriesLabel } : {}),
       ...(this.config.aiGeneratedTagRemId
         ? { aiGeneratedTagRemId: this.config.aiGeneratedTagRemId }
         : {}),
@@ -408,6 +431,14 @@ export class ZhihuPublisher implements ArticlePublisher {
       html,
       ...(draft?.columnIds ? { columnIds: draft.columnIds } : {}),
       ...(draft?.draftId ? { draftId: draft.draftId, expected: draft.cloudBefore ?? draft } : {}),
+    });
+  }
+  digest(home: string, mode: string, day?: string, version?: string) {
+    return this.call<{ status: string; editorUrl?: string; url?: string; day: string }>("digest", {
+      home,
+      mode,
+      day,
+      version,
     });
   }
   seriesStats(): Promise<SeriesStats> {
@@ -648,26 +679,29 @@ import { requireAuthorApproval, reviewAction } from "./platform-review.js";
 async function main(): Promise<void> {
   const [requested, configFile, sourceRemId, articleId] = process.argv.slice(2);
   const action = reviewAction(requested);
+  const digest =
+    action && ["digest", "digest-check", "publish-digest", "verify-digest"].includes(action);
   if (
     !action ||
-    ![
-      "check",
-      "scan",
-      "preview",
-      "run",
-      "tick",
-      "audit",
-      "publish-now",
-      "adopt",
-      "draft",
-      "approve-draft",
-      "init-writing",
-    ].includes(action) ||
+    (!digest &&
+      ![
+        "check",
+        "scan",
+        "preview",
+        "run",
+        "tick",
+        "audit",
+        "publish-now",
+        "adopt",
+        "draft",
+        "approve-draft",
+        "init-writing",
+      ].includes(action)) ||
     !configFile ||
     !path.isAbsolute(configFile)
   )
     throw new Error(
-      "usage: remnote-zhihu-cli.js check|scan|preview|run|tick|audit|publish-now|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
+      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
     );
   const config = Config.parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
   for (const target of [config.python, config.cookieSnapshot])
@@ -675,6 +709,54 @@ async function main(): Promise<void> {
   if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(config.mcpUrl).hostname))
     throw new Error("RemNote endpoint must be loopback");
   const home = path.dirname(configFile);
+  if (digest) {
+    if (
+      !config.unified ||
+      config.retired ||
+      (action !== "digest-check" && !config.unified.digestEnabled)
+    )
+      throw new Error("digest is not enabled");
+    if (action === "publish-digest" && (!sourceRemId || !articleId))
+      throw new Error("exact digest date and approved version required");
+    const unlock = lock(path.join(home, "run.lock"));
+    try {
+      readState(path.join(home, "state.json"));
+      const result = await new ZhihuPublisher(config).digest(home, action, sourceRemId, articleId);
+      if (action !== "digest-check") {
+        const summary =
+          result.status === "review"
+            ? "知乎想法日报已存入知乎草稿箱，等待作者审核。"
+            : result.status === "empty"
+              ? "当天没有新公开的文章。"
+              : "想法已公开并回读。";
+        atomicJson(path.join(home, "digest-last-run.json"), {
+          ...result,
+          summary,
+          issues: 0,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+      console.log(JSON.stringify(result));
+    } catch (error) {
+      if (action !== "digest-check")
+        atomicJson(path.join(home, "digest-last-run.json"), {
+          status: "error",
+          summary: "日报核验未完成，请先查阅当天回执。",
+          issues: 1,
+          finishedAt: new Date().toISOString(),
+        });
+      throw error;
+    } finally {
+      unlock();
+    }
+    return;
+  }
+  if (
+    (config.retired || config.unified?.articlesEnabled === false) &&
+    !["check", "scan", "preview"].includes(action)
+  )
+    throw new Error("article queue paused");
+
   if (action === "publish-now" && !sourceRemId)
     throw new Error("publish-now requires an exact approved source");
   const release = [
@@ -690,6 +772,7 @@ async function main(): Promise<void> {
     ? lock(path.join(home, "run.lock"))
     : () => {};
   const remnote = new ArticleRemNoteMcp();
+  if (config.unified) remnote.secondary = config.unified.secondary;
   let remnoteConnected = false;
   const reader = async () => {
     if (!remnoteConnected) {
@@ -853,6 +936,9 @@ async function main(): Promise<void> {
         if (!documentSource(draft.source)) throw new Error("review requires a Document source");
         const cloud = await publisher.readDraft(draft.draftId);
         if (
+          cloud.id !== draft.draftId ||
+          (draft.tableOfContents !== undefined &&
+            cloud.tableOfContents !== draft.tableOfContents) ||
           cloud.state !== "draft" ||
           cloud.title !== draft.title ||
           cloud.text !== draft.text ||

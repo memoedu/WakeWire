@@ -13,6 +13,7 @@ const {values,positionals}=parseArgs({allowPositionals:true,options:{out:{type:'
 const [action,configFile]=positionals;
 assert(['pull','push-drafts'].includes(action)&&configFile&&path.isAbsolute(configFile)&&values.out&&path.isAbsolute(values.out),'Use pull|push-drafts <absolute config> --out <absolute bundle> [--bindings <file>] [--apply]');
 const cfg=JSON.parse(fs.readFileSync(configFile,'utf8'));
+assert(!values.apply||(!cfg.retired&&cfg.unified?.articlesEnabled!==false),'Article queue paused');
 const home=path.dirname(configFile),bundle=values.out,scripts=path.dirname(fileURLToPath(import.meta.url));
 fs.mkdirSync(bundle,{recursive:true});
 const stateFile=path.join(home,'state.json'),syncFile=path.join(home,'sync-state.json');
@@ -27,10 +28,10 @@ const run=(program,args,input)=>new Promise((resolve,reject)=>{
  child.stdout.on('data',data=>{bytes+=Buffer.byteLength(data,'utf8');if(bytes>16*1024*1024){child.kill();return reject(Error('Sync helper output exceeded bound'));}out+=data;});
  child.stderr.resume();child.on('error',reject);child.on('close',code=>{clearTimeout(timer);if(code!==0)return reject(Error('Sync helper failed; inspect bundle and known state'));resolve(out);});child.stdin.end(input?JSON.stringify(input):undefined);
 });
-const helper=async request=>{const result=JSON.parse(await run(cfg.python,[path.join(scripts,'zhihu_sync.py')],{configFile,...request}));assert(result.ok,result.error);return result.data;};
+const helper=async request=>{const result=JSON.parse(await run(cfg.python,[path.join(scripts,'zhihu_sync.py')],{configFile,plainBody:Boolean(cfg.unified),...request}));assert(result.ok,result.error);return result.data;};
 const publisher=new ZhihuPublisher(cfg,values.apply?'upload':'local');
 publisher.publish=async()=>{throw Error('Directional sync never publishes articles');};
-const reader=new ArticleRemNoteMcp();
+const reader=new ArticleRemNoteMcp();reader.secondary=cfg.unified?.secondary;
 let lockOwned=false;
 const lock=()=>{const fd=fs.openSync(path.join(home,'run.lock'),'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'directional-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);lockOwned=true;};
 const unlock=()=>{if(lockOwned){fs.unlinkSync(path.join(home,'run.lock'));lockOwned=false;}};
@@ -39,7 +40,7 @@ try{
  state=read(stateFile);sync=fs.existsSync(syncFile)?read(syncFile):{version:1,articles:{},drafts:{}};
  await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);
  if(action==='pull'){
-  const receipts=state.receipts.filter(r=>r.stage==='archived'&&!isPublicationDraft(r.source));assert(receipts.length,'No completed mapped publications');
+  const receipts=state.receipts.filter(r=>!r.legacyArchived&&r.stage==='archived'&&!isPublicationDraft(r.source));assert(receipts.length,'No completed mapped publications');
   const articles=await helper({action:'read-published',ids:receipts.map(r=>r.articleId)});
   const captures=[],plans=[];
   for(const receipt of receipts){

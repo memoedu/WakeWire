@@ -4,7 +4,12 @@ import { allChildren, losslessTitle, type RemNode, type RemNoteReader } from "./
 export interface ArticleRem extends RemNode {
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
+export interface ArticleBinding {
+  documentRemId: string;
+  publishedTagRemId: string;
+}
 export interface ArticleReader extends RemNoteReader {
+  secondary?: ArticleBinding | undefined;
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
   richText?(remId: string): Promise<Array<Record<string, unknown>> | null>;
@@ -27,6 +32,7 @@ export interface ArticleNode extends ArticleRem {
   publicationDraft?: true;
 }
 export interface ArticleSource {
+  archiveBinding?: ArticleBinding;
   remId: string;
   parentRemId: string;
   fingerprint: string;
@@ -37,6 +43,8 @@ export interface ArticleSource {
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId: string };
 }
 export interface ArticleReceipt {
+  publishedEpoch?: number;
+  legacyArchived?: true;
   source: ArticleSource;
   slot: string;
   title: string;
@@ -334,6 +342,7 @@ export interface ArticlePublisher {
   readDraft?(id: string): Promise<CloudDraft>;
   writeDraft?(id: string, title: string, html: string, expected: CloudDraft): Promise<CloudDraft>;
   verify(id: string): Promise<{
+    publishedEpoch?: number;
     id: string;
     authorId: string;
     title: string;
@@ -538,6 +547,68 @@ export async function scanArticles(
   taggedCount?: number;
   taggedAwaitingMarker?: number;
 }> {
+  const secondary = remnote.secondary;
+  const first = await scanBinding(
+    remnote,
+    documentRemId,
+    publishedTagRemId,
+    aiGeneratedTagRemId,
+    secondary?.documentRemId,
+  );
+  if (!secondary) return first;
+  if (
+    !publishedTagRemId ||
+    new Set([
+      documentRemId,
+      publishedTagRemId,
+      secondary.documentRemId,
+      secondary.publishedTagRemId,
+    ]).size !== 4
+  )
+    throw new Error("invalid unified article bindings");
+  const second = await scanBinding(
+    remnote,
+    secondary.documentRemId,
+    secondary.publishedTagRemId,
+    aiGeneratedTagRemId,
+    documentRemId,
+  );
+  for (const source of [...second.sources, ...second.promotions]) source.archiveBinding = secondary;
+  // Two competing archive routes or overlapping bodies require a human choice.
+  const blocked = new Set([...first.blocked, ...second.blocked]);
+  const owners = new Map<string, string>();
+  for (const source of [
+    ...first.sources,
+    ...first.promotions,
+    ...second.sources,
+    ...second.promotions,
+  ]) {
+    for (const node of source.nodes) {
+      const other = owners.get(node.remId);
+      if (other) {
+        blocked.add(source.remId);
+        blocked.add(other);
+      }
+      owners.set(node.remId, source.remId);
+    }
+  }
+  return {
+    sources: [...first.sources, ...second.sources].filter((s) => !blocked.has(s.remId)),
+    promotions: [...first.promotions, ...second.promotions].filter((s) => !blocked.has(s.remId)),
+    blocked: [...blocked],
+    nodeCount: first.nodeCount + second.nodeCount,
+    taggedCount: first.taggedCount + second.taggedCount,
+    taggedAwaitingMarker: first.taggedAwaitingMarker + second.taggedAwaitingMarker,
+  };
+}
+
+async function scanBinding(
+  remnote: ArticleReader,
+  documentRemId: string,
+  publishedTagRemId?: string,
+  aiGeneratedTagRemId?: string,
+  otherDocument?: string,
+) {
   const document = await remnote.read(documentRemId);
   if (document.remType !== "document") throw new Error("configured source is no longer a Document");
   const sources: ArticleSource[] = [];
@@ -620,12 +691,12 @@ export async function scanArticles(
     ).length;
     for (const id of [...eligible].sort()) {
       try {
-        if (id === documentRemId) continue;
+        if (id === documentRemId || id === otherDocument) continue;
         let parent = tagged.get(id)?.parentRemId;
         const ancestors = new Set<string>([id]);
         let excluded = false;
         while (parent) {
-          if (parent === documentRemId) {
+          if (parent === documentRemId || parent === otherDocument) {
             excluded = true;
             break;
           }
@@ -669,7 +740,8 @@ export async function scanArticles(
     promotions,
     blocked: [...new Set(blocked)],
     nodeCount: seen.size,
-    ...(publishedTagRemId ? { taggedCount, taggedAwaitingMarker } : {}),
+    taggedCount,
+    taggedAwaitingMarker,
   };
 }
 
@@ -769,6 +841,18 @@ export async function archiveArticle(
 ): Promise<void> {
   if (receipt.stage !== "verified") throw new Error("publication has not been verified");
   const source = receipt.source;
+  if (source.archiveBinding) {
+    const binding = remnote.secondary;
+    if (
+      !binding ||
+      binding.documentRemId !== source.archiveBinding.documentRemId ||
+      binding.publishedTagRemId !== source.archiveBinding.publishedTagRemId ||
+      (await remnote.read(binding.documentRemId)).remType !== "document"
+    )
+      throw new Error("secondary archive binding changed");
+    await validatePublishedTag(remnote, binding.documentRemId, binding.publishedTagRemId);
+    documentRemId = binding.documentRemId;
+  }
   const current = await sourceSnapshot(remnote, source);
   if (current.fingerprint !== source.fingerprint)
     throw new Error("source changed after publication; archive paused");
@@ -1234,6 +1318,7 @@ export async function adoptPublishedArticle(options: {
     slot: `manual:${articleId}`,
     ...prepared,
     title: published.title,
+    ...(published.publishedEpoch ? { publishedEpoch: published.publishedEpoch } : {}),
     ...column,
     articleId,
     url: published.url,
