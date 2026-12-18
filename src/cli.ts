@@ -9,6 +9,7 @@ import { authSlack } from "./cli/auth-slack.js";
 import { authWebhook } from "./cli/auth-webhook.js";
 import { runCodexSession } from "./cli/codex-session.js";
 import { configGet, configList, configSet } from "./cli/config-cmd.js";
+import { daemonProcessAlive } from "./cli/daemon-process.js";
 import { installService, uninstallService } from "./cli/service.js";
 import { apiFetch, readDaemonState } from "./client.js";
 import { loadConfig } from "./config.js";
@@ -49,7 +50,7 @@ program
   .option("-d, --detach", "fork to the background and return")
   .action(async (opts: { detach?: boolean }) => {
     const existing = readDaemonState();
-    if (existing && processAlive(existing.pid)) {
+    if (existing && daemonProcessAlive(existing)) {
       console.error(`daemon already running (pid ${existing.pid}, port ${existing.port})`);
       process.exitCode = 1;
       return;
@@ -71,7 +72,7 @@ program
   .description("Stop the running daemon")
   .action(() => {
     const state = readDaemonState();
-    if (!state || !processAlive(state.pid)) {
+    if (!state || !daemonProcessAlive(state)) {
       console.log("daemon is not running");
       fs.rmSync(stateFilePath(), { force: true });
       return;
@@ -85,7 +86,7 @@ program
   .description("Show daemon status, sources, and queue depth")
   .action(async () => {
     const state = readDaemonState();
-    if (!state || !processAlive(state.pid)) {
+    if (!state || !daemonProcessAlive(state)) {
       console.log("daemon: not running");
       return;
     }
@@ -193,15 +194,6 @@ program
   .action(async () => {
     await runMcpServer();
   });
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 program
   .command("codex-session")
