@@ -1,5 +1,6 @@
 /** Existing workflow hook: shared baseline, deterministic node merges, frozen scheduled revisions. */
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
@@ -25,6 +26,12 @@ export async function retrySyncRead(read,pause=ms=>new Promise(resolve=>setTimeo
   }
  }
 }
+// Bind author confirmation to this exact review, independent of the next audit slot.
+export function revisionVersion(account, r){
+ return createHash('sha256').update(JSON.stringify([account,r.articleId,r.previewId,r.source.fingerprint,
+  r.prepared.title,r.prepared.html,r.prepared.format,r.prepared.referenceVersion,r.prepared.tableOfContents,
+  r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion)])).digest('hex');
+}
 export async function auditControlled(o){
  const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
@@ -49,7 +56,10 @@ export async function auditControlled(o){
    }
    const waitingForFinal=item.published&&isPublicationDraft(item.source);
    const promotion=waitingForFinal&&item.receipt.stage==='archived'?promotions.get(item.source.remId):undefined;
-   if(waitingForFinal&&!promotion){
+   // %% articles remain public drafts. Re-render only the original frozen body
+   // until an explicit promotion, never the author's ongoing work in 撰写中.
+   const linksOnly=waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion);
+   if(waitingForFinal&&!promotion&&!linksOnly){
     if(pending?.stage==='approved'){pending.stage='cancelled';delete pending.issue;o.saveSync();}
     continue;
    }
@@ -75,7 +85,7 @@ export async function auditControlled(o){
     baselineArticle={id:item.id,title:prepared.title,content:prepared.html,author:{id:cfg.accountId},state:'draft'};
     base.articleBaseline=baselineArticle;o.saveSync();
    }
-   let source=promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
+   let source=linksOnly?item.source:promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
@@ -84,14 +94,18 @@ export async function auditControlled(o){
    if(item.source.columnParent&&!promotion)source.columnParent=item.source.columnParent;
    if(item.source.columnTargets&&!promotion)source.columnTargets=item.source.columnTargets;
    if(item.source.archiveBinding)source.archiveBinding=item.source.archiveBinding;
-   if(promotion){
+   if(promotion||linksOnly){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
     assert(atom(await publisher.syncModel('view',{article:remote}),item.receipt),'sync_baseline_cloud_changed');
    }
-   const decision=promotion?{direction:'local'}:await publisher.syncModel('reconcile',{baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
+   const decision=linksOnly?{direction:'none'}:promotion?{direction:'local'}:await publisher.syncModel('reconcile',{baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
    if(decision.direction==='conflict')throw Error(decision.code);
+   if(decision.direction==='none'&&item.published&&item.receipt.referenceVersion){
+    const projection=await publisher.prepare(source.nodes);
+    if(projection.referenceVersion!==item.receipt.referenceVersion)decision.direction='local';
+   }
    if(decision.direction==='none'){
-    const revision=sync.revisions[item.id];if(revision&&revision.source?.fingerprint!==source.fingerprint){revision.stage='cancelled';delete revision.issue;o.saveSync();}
+    const revision=sync.revisions[item.id];if(revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly)){revision.stage='cancelled';delete revision.issue;o.saveSync();}
     report(item.id,title,'unchanged',undefined,sync.revisions[item.id]?.previewId);continue;
    }
    const meta=await publisher.syncModel('metadata',{article:item.published?baselineArticle:remote});
@@ -129,6 +143,7 @@ export async function auditControlled(o){
      const cloud=await publisher.readDraft(item.id);
      const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined);
      assert(atom(cloud,prepared),'sync_remote_projection_requires_review');
+     if(!prepared.referenceVersion)delete item.draft.referenceVersion;
      Object.assign(item.draft,prepared,{source,status:'review',reviewMode:'automatic',seriesLabel:meta.seriesLabel??undefined});
      sync.drafts[source.remId]={...value,cloudBaseline:cloud,seriesLabel:meta.seriesLabel};o.saveState();
     }
@@ -136,8 +151,13 @@ export async function auditControlled(o){
    }
    const bodyPrepared=await publisher.prepare(source.nodes);
    const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined);
+   assert(bodyPrepared.referenceVersion===prepared.referenceVersion,'sync_reference_changed');
+   if(item.published&&!promotion&&prepared.referenceVersion&&atom(prepared,await publisher.syncModel('view',{article:remote}))){
+    if(pending?.stage==='approved')pending.stage='cancelled';
+    o.saveSync();report(item.id,title,'unchanged');continue;
+   }
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
-   const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
+   const fresh=linksOnly?source:await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
    checkRoot(fresh);
    if(promotion)assert(fresh.nodes[0].title===source.nodes[0].title,'sync_source_changed_during_review');
@@ -146,9 +166,10 @@ export async function auditControlled(o){
     const guard=await publisher.syncModel('assert-published',{before:remote,article:await publisher.syncModel('read-article',{id:item.id,draft:true})});assert(guard.unchanged);
     sync.operations[item.id]={stage:'draft-writing',source,prepared};o.saveSync();
     const saved=await publisher.writeDraft(item.id,prepared.title,prepared.html,cloud);assert(atom(saved,prepared),'sync_draft_readback_mismatch');
+    if(!prepared.referenceVersion)delete item.draft.referenceVersion;
     Object.assign(item.draft,prepared,{source,seriesLabel:meta.seriesLabel??undefined,status:'review',reviewMode:'automatic'});o.saveState();
     const raw=await publisher.syncModel('read-article',{id:item.id,draft:true});
-    sync.drafts[source.remId]={draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:saved,seriesLabel:meta.seriesLabel};
+    sync.drafts[source.remId]={referenceVersion:prepared.referenceVersion,draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:saved,seriesLabel:meta.seriesLabel};
     delete sync.operations[item.id];o.saveSync();report(item.id,title,'synchronized');
    }else{
     let revision=sync.revisions[item.id];
@@ -161,13 +182,14 @@ export async function auditControlled(o){
     assert.equal(cloud.state,'draft');assert.equal(cloud.authorId,cfg.accountId);
     if(revision.preview)assert(atom(cloud,revision.preview),'sync_revision_preview_edited');
     else assert(!cloud.title&&!cloud.text,'sync_revision_preview_not_empty');
-    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,...(promotion?{promotion:true}:{})});o.saveSync();
+    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,promotion:Boolean(promotion)});o.saveSync();
     const saved=atom(cloud,prepared)?cloud:await publisher.writeDraft(revision.previewId,prepared.title,prepared.html,cloud);
     assert(atom(saved,prepared),'sync_revision_readback_mismatch');
     await publisher.syncModel('assert-published',{before:remote,article:await publisher.syncModel('read-article',{id:item.id})});
     Object.assign(revision,{stage:'approved',preview:saved,checkedAt:new Date().toISOString()});
+    revision.version=revisionVersion(cfg.accountId,revision);
     delete revision.issue;
-    delete sync.operations[item.id];o.saveSync();report(item.id,title,'revision-approved',undefined,revision.previewId);
+    delete sync.operations[item.id];o.saveSync();report(item.id,title,'revision-approved',undefined,revision.previewId);reports.at(-1).version=revision.version;
    }
   }catch(error){
    const code=error instanceof Error&&/^[A-Za-z_]+$/.test(error.message)?error.message:
@@ -184,7 +206,13 @@ export async function auditControlled(o){
 }
 
 export async function publishControlled(o){
- const {state,sync,publisher,cfg,slot}=o;let updated=0;const updates=[];
+ const {state,sync,publisher,cfg,slot,approval}=o;let updated=0;const updates=[];
+ if(cfg.unified){
+  const selected=sync.revisions?.[approval?.id];
+  assert(cfg.unified.articlesEnabled&&!cfg.retired&&selected&&selected.articleId===approval.id&&
+   ['approved','published','submitting'].includes(selected.stage)&&selected.version===approval.version&&
+   revisionVersion(cfg.accountId,selected)===approval.version&&slot==='manual:'+approval.version,'sync_exact_revision_required');
+ }
  sync.revisions??={};sync.updatedSlots??={};
  const primaryColumn=(revision)=>{
   const expected=acceptedColumns(revision.expectedPublic);
@@ -224,6 +252,7 @@ export async function publishControlled(o){
   sync.articles[revision.articleId]={sourceBaseline:revision.source,publishedSnapshot:raw,lastSyncAt:new Date().toISOString()};
   const receipt=state.receipts.find(r=>r.articleId===revision.articleId);assert(receipt);
   if(revision.promotion&&!receipt.promotionSlot){receipt.promotionSlot=revision.submittedSlot;receipt.stage='verified';}
+  if(!revision.prepared.referenceVersion)delete receipt.referenceVersion;
   Object.assign(receipt,revision.prepared,{source:revision.source,bodyText:revision.bodyText,firstPublishedAt:revision.firstPublishedAt,seriesLabel:revision.seriesLabel});
   o.saveState();revision.stage='completed';delete revision.issue;revision.updatedAt=new Date().toISOString();o.saveSync();
   updates.push({id:revision.articleId,title:revision.prepared.title,url:`https://zhuanlan.zhihu.com/p/${revision.articleId}`,kind:'update'});
@@ -234,7 +263,7 @@ export async function publishControlled(o){
   const unresolved=(state.syncFeedback?.articles??[]).filter(r=>r.status==='blocked'&&!sync.revisions[r.articleId]);
   const articles=[...unresolved,...active];state.syncFeedback={updatedAt:new Date().toISOString(),phase:'update',articles,issues:articles.filter(r=>r.status==='blocked').length};o.saveState();
  };
- for(const r of Object.values(sync.revisions))if(['submitting','published'].includes(r.stage)){
+ for(const r of Object.values(sync.revisions))if((!approval||approval.id===r.articleId)&&['submitting','published'].includes(r.stage)){
   try{await finalize(r);}catch(error){
    r.issue=Object.keys(r.columnAttempts??{}).length?'sync_revision_column_restore_pending':error.message==='sync_revision_column_membership_changed'?'sync_revision_column_membership_changed':'sync_unknown_revision_result';o.saveSync();
   }
@@ -242,13 +271,13 @@ export async function publishControlled(o){
  if(!slot){feedback();return result();}
  if(sync.updatedSlots[slot]||Object.values(sync.revisions).some(r=>r.submittedSlot===slot)){feedback();return result();}
  for(const revision of Object.values(sync.revisions)){
-  if(revision.stage!=='approved'||revision.slot!==slot)continue;
+  if(revision.stage!=='approved'||(approval?approval.id!==revision.articleId:revision.slot!==slot))continue;
   if(revision.promotion&&state.receipts.some(r=>r.slot===slot||r.promotionSlot===slot))continue;
   try{
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    if(revision.promotion)assert(revision.source.nodes[0]?.remType==='document'&&revision.source.nodes[0]?.remId===revision.source.remId,'sync_document_required');
    const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined);
-   assert(atom(frozen,revision.prepared),'sync_revision_frozen_changed');
+   assert(atom(frozen,revision.prepared)&&frozen.referenceVersion===revision.prepared.referenceVersion,'sync_revision_frozen_changed');
    const preview=await publisher.readDraft(revision.previewId);assert(atom(preview,revision.preview),'sync_revision_preview_edited');
    const current=await publisher.syncModel('read-article',{id:revision.articleId});
    if(current.title_image||current.comment_permission&&current.comment_permission!=='all'||current.creation_statement)throw Error('sync_public_settings_require_review');
@@ -270,12 +299,16 @@ export async function seedControlled(o){
  const values=[...o.state.receipts.filter(r=>!r.legacyArchived&&r.articleId&&['verified','archived'].includes(r.stage)).map(r=>({saved:r,id:r.articleId,published:true})),...(o.state.drafts??[]).filter(d=>d.draftId&&d.status==='ready').map(d=>({saved:d,id:d.draftId,published:false}))];
  for(const item of values){
   const key=item.published?item.id:item.saved.source.remId,collection=item.published?o.sync.articles:o.sync.drafts;
-  if(collection[key])continue;
+  // A normal audit can refresh a draft's links even without a RemNote edit.
+  // Only advance after both editor and independent readback match that exact draft.
+  const existing=collection[key];
+  if(existing&&(item.published||(!item.saved.referenceVersion&&!existing.referenceVersion)||
+    (existing.referenceVersion===item.saved.referenceVersion&&existing.draftId===item.id)))continue;
   const actual=item.published?await o.publisher.verify(item.id):await o.publisher.readDraft(item.id);
   if(!atom(actual,item.saved))continue;
   const raw=await o.publisher.syncModel('read-article',{id:item.id,draft:!item.published});
   if(!atom(await o.publisher.syncModel('view',{article:raw}),item.saved))continue;
-  collection[key]={sourceBaseline:item.saved.source,articleBaseline:raw,publishedSnapshot:item.published?raw:undefined,draftId:item.id,cloudBaseline:actual,seriesLabel:item.saved.seriesLabel};seeded++;
+  collection[key]={referenceVersion:item.saved.referenceVersion,sourceBaseline:item.saved.source,articleBaseline:raw,publishedSnapshot:item.published?raw:undefined,draftId:item.id,cloudBaseline:actual,seriesLabel:item.saved.seriesLabel};seeded++;
  }
  o.saveSync();return {seeded};
 }
@@ -283,21 +316,26 @@ export async function seedControlled(o){
 async function main(){
  const {ArticleRemNoteMcp,ZhihuPublisher}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
- const [action,configFile,parentPid,slot]=process.argv.slice(2);assert(['audit','publish','seed'].includes(action)&&path.isAbsolute(configFile));
+ const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
  assert.equal(read(path.join(home,'run.lock')).pid,Number(parentPid));process.kill(Number(parentPid),0);
  const cfg=read(configFile),stateFile=path.join(home,'state.json'),syncFile=path.join(home,'sync-state.json');
  const state=read(stateFile),sync=fs.existsSync(syncFile)?read(syncFile):{version:2,articles:{},drafts:{}};sync.version=2;
  const atomic=(file,value)=>{const temp=file+`.${process.pid}.tmp`;const fd=fs.openSync(temp,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(temp,file);};
+ const exact=action==='publish-revision'?/^([1-9]\d*):([a-f0-9]{64})$/u.exec(argument):null;
+ if(action==='publish-revision')assert(exact&&cfg.unified&&cfg.controlledSync,'sync_exact_revision_required');
+ const approval=exact?{id:exact[1],version:exact[2]}:undefined;
+ const slot=approval?'manual:'+approval.version:argument;
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
- const options={cfg,state,sync,publisher,reader,slot,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
-  currentSlot:()=>publicationSlot(new Date()),
+ publisher.referenceState=state;
+ const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+  currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):action==='publish'?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){

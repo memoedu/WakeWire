@@ -28,7 +28,7 @@ export function reviewIssue(error: unknown): string {
     [/table_of_contents/u, "知乎原生目录设置未通过保存核验，已暂停该篇发布。"],
     [/link_card/u, "知乎卡片的类型、目标地址或标题未通过核验，已暂停该篇发布。"],
     [/equation|latex|math/iu, "公式数据或 LaTeX 保真核验失败，已暂停该篇发布。"],
-    [/link_unsupported|reference_unresolved/u, "超链接或内部引用未能完整转换，请核对原稿。"],
+    [/link_unsupported|reference_/u, "超链接或内部引用未能完整转换，请核对原稿。"],
     [/native_element_unsupported/u, "正文包含尚不支持的原生富文本元素，请核对该篇格式。"],
     [/readback mismatch/u, "知乎草稿保存后的正文或格式与原稿不一致，已停止发布。"],
     [/duplicate/u, "内容与已发布文章重复。"],
@@ -120,6 +120,8 @@ export async function auditArticles(options: {
       const draft = state.drafts?.find((d) => d.source.remId === source.remId);
       if (!draft || draft.source.fingerprint !== source.fingerprint)
         throw new Error("source changed during review");
+      if (prepared.referenceVersion !== draft.referenceVersion)
+        throw Error("reference_changed_during_review");
       if (mentionIdentity(prepared.mentionBindings) !== mentionIdentity(draft.mentionBindings))
         throw new Error("mention identity changed during review");
       const fresh = await snapshotArticle(
@@ -239,6 +241,7 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
     issues: r.issues.map((code) => syncIssue(code)),
     ...(r.editorUrl ? { editorUrl: r.editorUrl } : {}),
     ...(r.url ? { url: r.url } : {}),
+    ...(r.version ? { version: r.version } : {}),
   }));
   const issues =
     articles.filter((r) => r.status === "blocked").length +
@@ -255,6 +258,8 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
 }
 
 function syncIssue(code: string): string {
+  if (code.includes("reference"))
+    return "引用目标或含引用的正文已变化，保留原生引用和作者编辑，需复核。";
   if (code === "sync_revision_column_restore_pending")
     return "正文已更新，原专栏的补收录尚未确认。请核对专栏，流程会继续读取结果。";
   if (code === "sync_revision_column_membership_changed")

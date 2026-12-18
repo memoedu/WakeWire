@@ -22,6 +22,11 @@ def article_plan(source,article,split=body):
     if title!=root['text']:
         plan['changes'].insert(0,{'id':root['remId'],'oldId':root['remId'],'parentId':root['parentRemId'],'oldParentId':root['parentRemId'],
             'runs':[{'text':title}],'oldContent':root['richText'],'contentChanged':True,'parentChanged':False})
+    # Never replace a native reference with generated status text or a public link.
+    protected = {node['remId'] for node in source['nodes'] if node.get('inlineRefs')
+                 or re.search(r'remnote(?:://|\.(?:com|io)/)', json.dumps(node.get('richText', [])), re.I)}
+    if any(row['oldId'] in protected and row['contentChanged'] for row in plan['changes']):
+        raise ValueError('sync_reference_requires_review')
     return {**plan,'tagTrigger':source.get('tagTrigger',False),'articleId':str(article['id']),'publicationFooter':footer}
 
 def main(request):

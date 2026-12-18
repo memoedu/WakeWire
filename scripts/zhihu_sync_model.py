@@ -49,7 +49,7 @@ def inline(parts,marks=None):
         result.extend(inline(part.children,next_marks))
     return merge_runs(result)
 def text_key(runs):return normalize(native_html(runs,[]))
-def signature(runs):return format_structure(native_html(merge_runs(runs),[]))
+def signature(runs, refs=None):return format_structure(native_html(merge_runs(runs),refs or []))
 def urls(runs):return [r['url'] for r in runs if r.get('type')=='link']
 
 def overflow_rows(runs,depth):
@@ -148,7 +148,7 @@ def plan_article(source,remote_body):
         if depth<1:raise ValueError('sync_paragraph_parent_ambiguous')
         stack={d:v for d,v in stack.items() if d<depth};stack[depth]=rem_id
         # Unchanged source atoms (including internal references) stay byte-preserved.
-        content_changed=old is not None and signature(row['runs'])!=signature(old['richText'])
+        content_changed=old is not None and signature(row['runs'])!=signature(old['richText'],old.get('inlineRefs'))
         item={**row,'depth':depth,'id':rem_id,'parentId':parent,'oldId':old['remId'] if old else None,
               'oldParentId':old['parentRemId'] if old else None,'oldContent':old['richText'] if old else None,
               'contentChanged':content_changed,'parentChanged':old is not None and parent!=old['parentRemId']}

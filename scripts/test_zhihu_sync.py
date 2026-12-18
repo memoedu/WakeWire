@@ -20,6 +20,14 @@ class SyncHelperTests(unittest.TestCase):
         source['nodes'][1]['richText'][0]['bold']=True
         with self.assertRaisesRegex(ValueError,'local_changes'):
             main({'action':'plan','source':source,'baseline':baseline,'article':article})
+    def test_remote_edit_cannot_flatten_native_reference(self):
+        source,article=fixture()
+        source['nodes'][1]['inlineRefs']=[{'targetRemId':'other','text':'Body'}]
+        source['nodes'][1]['richText']=[{'text':'[[Body]]'}]
+        article['content']=article['content'].replace('Body','<a href="https://zhuanlan.zhihu.com/p/456">Body</a>')
+        with self.assertRaisesRegex(ValueError,'sync_reference_requires_review'):
+            main({'action':'plan','source':source,'baseline':source,'article':article})
+
     def test_remote_title_change_reuses_root_identity(self):
         source,article=fixture();article['title']='Changed title'
         plan=main({'action':'plan','source':source,'baseline':source,'article':article})

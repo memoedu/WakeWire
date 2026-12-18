@@ -52,6 +52,7 @@ export interface ArticleSource {
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId?: string | undefined };
 }
 export interface ArticleReceipt {
+  referenceVersion?: string;
   publishedEpoch?: number;
   legacyArchived?: true;
   source: ArticleSource;
@@ -90,6 +91,7 @@ export interface ArticleState {
       status: string;
       issues: string[];
       publicationSlot?: string;
+      version?: string;
       editorUrl?: string;
       url?: string;
     }>;
@@ -119,6 +121,7 @@ export interface CloudDraft {
   editorUrl: string;
 }
 export interface ArticleDraft {
+  referenceVersion?: string;
   source: ArticleSource;
   title: string;
   html: string;
@@ -285,6 +288,7 @@ export async function saveReviewDraft(options: {
         ))
     )
       throw new Error("cloud draft changed; author edits were preserved");
+    if (!prepared.referenceVersion) delete draft.referenceVersion;
     Object.assign(draft, prepared, {
       source,
       status: "creating",
@@ -361,6 +365,7 @@ export interface ArticlePublisher {
     text: string;
     format: string;
     hierarchyMode?: string;
+    referenceVersion?: string;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
   }>;

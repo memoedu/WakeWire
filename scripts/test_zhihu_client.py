@@ -377,6 +377,11 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(blocks[-1]["text"], "首次发布时间：待发布")
         self.assertNotIn('data-outline-card', html)
 
+    def test_private_note_url_cannot_reach_zhihu(self):
+        for host in ('www.remnote.com','remnote.io'):
+            with self.assertRaisesRegex(ValueError,'link_unsupported'):
+                adapter.validate_links(f'<p><a href="https://{host}/a/hidden">title</a></p>')
+
     def test_native_rich_reference_preserves_label_bold_and_ordinary_native_link(self):
         link = {"type": "link", "url": "https://example.org/reference", "children": [{"text": "Reference title", "bold": True}]}
         result = adapter.prepare([
