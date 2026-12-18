@@ -38,6 +38,7 @@ const unlock=()=>{if(lockOwned){fs.unlinkSync(path.join(home,'run.lock'));lockOw
 try{
  if(action==='push-drafts'&&values.apply)lock();
  state=read(stateFile);sync=fs.existsSync(syncFile)?read(syncFile):{version:1,articles:{},drafts:{}};
+ publisher.referenceState=state;
  await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);
  if(action==='pull'){
   const receipts=state.receipts.filter(r=>!r.legacyArchived&&r.stage==='archived'&&!isPublicationDraft(r.source));assert(receipts.length,'No completed mapped publications');

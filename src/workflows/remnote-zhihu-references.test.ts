@@ -1,0 +1,92 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ArticleNode, ArticleReceipt, ArticleState } from "./remnote-zhihu.js";
+import { projectReferences } from "./remnote-zhihu-references.js";
+
+function body(id: string, name: string): ArticleNode[] {
+  return [
+    {
+      remId: "body",
+      depth: 1,
+      title: "See",
+      text: `See ${name}`,
+      richText: [{ text: `50% [[${name}]] and [[id:${id}]]`, bold: true }],
+      inlineRefs: [{ targetRemId: id, text: name }],
+    },
+  ];
+}
+function receipt(remId: string, id: string) {
+  return {
+    stage: "archived",
+    source: { remId },
+    articleId: id,
+    url: `https://zhuanlan.zhihu.com/p/${id}`,
+  } as ArticleReceipt;
+}
+const publicRead = async (id: string) => ({
+  id,
+  state: "published",
+  is_visible: true,
+  title: `Published ${id}`,
+  author: { id: "author" },
+});
+describe("Zhihu reference rendering", () => {
+  it("resolves a cycle in publication order without reading private subtrees or rewriting the source", async () => {
+    const state: ArticleState = { receipts: [] };
+    const a = body("b", "%%Second"),
+      b = body("a", "%First");
+    const before = structuredClone(a);
+    const read = vi.fn(publicRead);
+    const initial = await projectReferences(a, state, "author", read);
+    expect(initial.nodes[0]?.text).toBe("50% Second（待发布） and Second（待发布）");
+    expect(read).not.toHaveBeenCalled();
+    state.receipts.push(receipt("a", "101"));
+    const second = await projectReferences(b, state, "author", read);
+    expect(second.nodes[0]?.richText?.[1]).toEqual({
+      type: "link",
+      url: "https://zhuanlan.zhihu.com/p/101",
+      children: [{ text: "Published 101", bold: true }],
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    state.receipts.push(receipt("b", "202"));
+    const revised = await projectReferences(a, state, "author", read);
+    expect(revised.nodes[0]?.text).toContain("Published 202");
+    expect(revised.referenceVersion).not.toBe(initial.referenceVersion);
+    expect(
+      (await projectReferences(body("b", "★Second"), state, "author", read)).referenceVersion,
+    ).toBe(revised.referenceVersion);
+    expect(a).toEqual(before);
+  });
+  it("does not leak private URLs, ID tokens, or a draft link", async () => {
+    const rows = body("target", "★Private");
+    const state: ArticleState = { receipts: [] };
+    const value = await projectReferences(rows, state, "author", publicRead);
+    expect(value.nodes[0]?.text).toContain("Private（未发布）");
+    const row = rows[0] as ArticleNode;
+    row.richText = [
+      { type: "link", url: "https://www.remnote.com/a/target", children: [{ text: "%%Private" }] },
+    ];
+    expect((await projectReferences(rows, state, "author", publicRead)).nodes[0]?.richText).toEqual(
+      [{ text: "Private（待发布）" }],
+    );
+    state.receipts.push(receipt("target", "300"));
+    row.richText = [{ text: "See https://www.remnote.com/a/target" }];
+    expect(
+      (await projectReferences(rows, state, "author", publicRead)).nodes[0]?.richText?.[1]?.url,
+    ).toBe("https://zhuanlan.zhihu.com/p/300");
+  });
+  it("rejects ambiguity, mismatched ownership and missing public visibility", async () => {
+    const state = { receipts: [receipt("b", "102")] };
+    const rows = body("b", "%Same");
+    await expect(projectReferences(rows, state, "other", publicRead)).rejects.toThrow("identity");
+    const hidden = await projectReferences(rows, state, "author", async (id) => ({
+      ...(await publicRead(id)),
+      is_visible: false,
+    }));
+    expect(hidden.nodes[0]?.text).toContain("Same（未发布）");
+    expect(JSON.stringify(hidden.nodes[0]?.richText)).not.toContain("http");
+    rows[0]?.inlineRefs?.push({ targetRemId: "other", text: "%Same" });
+    await expect(projectReferences(rows, state, "author", publicRead)).rejects.toThrow(
+      "unresolved",
+    );
+  });
+});

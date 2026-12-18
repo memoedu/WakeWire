@@ -102,6 +102,39 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(o.calls.update).toBe(0);expect(o.sync.articles['123'].sourceBaseline.fingerprint).not.toBe(r.source.fingerprint);
   await auditControlled(o);expect(o.calls.create).toBe(1);expect(o.calls.write).toBe(1);
  });
+ it.each([true,false])('refreshes a reference when the target publishes without editing the original (draft %s)',async draft=>{
+  const o=await fixture(),receipt=o.state.receipts[0];
+  o.cfg.unified={articlesEnabled:true};
+  receipt.referenceVersion='pending';
+  if(draft)receipt.source.nodes[0].publicationDraft=true;
+  o.decision={direction:'none'};
+  const prepare=o.publisher.prepare;
+  let version='linked';
+  o.publisher.prepare=async(nodes,...args)=>{
+   const copy=structuredClone(nodes);
+   if(draft)expect(copy[1].text).toBe('Original independently checked body.');
+   copy[1].text='Now linking to the second article';
+   return {...await prepare(copy,...args),referenceVersion:version};
+  };
+  expect(await auditControlled(o)).toMatchObject({revisions:1,issues:0});
+  const r=o.sync.revisions['123'];
+  expect(r.promotion).toBe(false);
+  expect(o.state.syncFeedback.articles[0].version).toBe(r.version);
+  expect(r.version).toMatch(/^[a-f0-9]{64}$/);
+  await auditControlled(o);
+  expect(o.calls.create).toBe(1);expect(o.calls.write).toBe(1);expect(o.calls.update).toBe(0);
+  await expect(publishControlled(o)).rejects.toThrow('sync_exact_revision_required');
+  o.approval={id:'123',version:r.version};o.slot='manual:'+r.version;o.currentSlot=()=>o.slot;
+  await expect(publishControlled({...o,approval:{...o.approval,id:'456'}})).rejects.toThrow('sync_exact_revision_required');
+  await expect(publishControlled({...o,approval:{id:'123',version:'stale'}})).rejects.toThrow('sync_exact_revision_required');
+  version='another-target';
+  expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(0);
+  version='linked';await auditControlled(o);
+  expect((await publishControlled(o)).updated).toBe(1);
+  expect(receipt.articleId).toBe('123');expect(receipt.referenceVersion).toBe('linked');
+  expect((await auditControlled(o)).revisions).toBe(0);
+  expect(o.calls.update).toBe(1);
+ });
  it('updates the original article only in its approved slot without a RemNote reader',async()=>{
   const o=await fixture();await auditControlled(o);
   o.reader=new Proxy({},{get:()=>{throw Error('RemNote must not be used during publication');}});

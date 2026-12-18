@@ -36,6 +36,7 @@ import {
   preparedPublicationSummary,
   publishPreparedArticles,
 } from "./remnote-zhihu-publish.js";
+import { hasReferences, projectReferences } from "./remnote-zhihu-references.js";
 import { articleFeedback, auditArticles, reviewIssue } from "./remnote-zhihu-review.js";
 
 const WorkerSsh = z
@@ -468,7 +469,8 @@ export class ZhihuPublisher implements ArticlePublisher {
       .array(z.object({ id: ColumnId, title: z.string().min(1) }))
       .parse(await this.call("managed-columns"));
   }
-  prepare(
+  referenceState?: ArticleState;
+  async prepare(
     nodes: ArticleNode[],
     firstPublishedAt?: string,
     seriesLabel?: string,
@@ -478,11 +480,18 @@ export class ZhihuPublisher implements ArticlePublisher {
     text: string;
     format: string;
     hierarchyMode?: string;
+    referenceVersion?: string;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
   }> {
-    return this.call("prepare", {
+    const projection = await projectReferences(
       nodes,
+      this.referenceState,
+      this.config.accountId,
+      (id) => this.syncModel("read-article", { id }),
+    );
+    const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
+      nodes: projection.nodes,
       ...(firstPublishedAt && !this.config.unified ? { firstPublishedAt } : {}),
       ...(seriesLabel && !this.config.unified ? { seriesLabel } : {}),
       ...(this.config.aiGeneratedTagRemId
@@ -494,6 +503,10 @@ export class ZhihuPublisher implements ArticlePublisher {
         ? { diagrams: this.config.diagrams, diagramMode: this.diagramMode }
         : {}),
     });
+    return Object.assign(
+      result,
+      projection.referenceVersion ? { referenceVersion: projection.referenceVersion } : {},
+    );
   }
   check(): Promise<{ id: string; name: string; urlToken: string; columnId?: string }> {
     return this.call("check");
@@ -555,6 +568,18 @@ export class ZhihuPublisher implements ArticlePublisher {
   }> {
     return this.call("verify", { articleId });
   }
+}
+
+async function matchesCurrentReferences(config: Config, state: ArticleState, draft: ArticleDraft) {
+  const publisher = new ZhihuPublisher(config, "cache");
+  publisher.referenceState = state;
+  const prepared = await publisher.prepare(draft.source.nodes, "待发布", draft.seriesLabel);
+  return (
+    prepared.referenceVersion === draft.referenceVersion &&
+    prepared.title === draft.title &&
+    prepared.text === draft.text &&
+    prepared.format === draft.format
+  );
 }
 
 function atomicJson(file: string, value: unknown): void {
@@ -772,6 +797,7 @@ async function main(): Promise<void> {
         "tick",
         "audit",
         "publish-now",
+        "publish-revision",
         "adopt",
         "draft",
         "approve-draft",
@@ -781,7 +807,7 @@ async function main(): Promise<void> {
     !path.isAbsolute(configFile)
   )
     throw new Error(
-      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
+      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|publish-revision|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
     );
   const config = Config.parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
   for (const target of [config.python, config.cookieSnapshot])
@@ -837,6 +863,32 @@ async function main(): Promise<void> {
   )
     throw new Error("article queue paused");
 
+  if (action === "publish-revision") {
+    if (
+      !config.unified ||
+      !config.controlledSync ||
+      !sourceRemId ||
+      !/^[1-9]\d*$/u.test(sourceRemId) ||
+      !articleId ||
+      !/^[a-f0-9]{64}$/u.test(articleId)
+    )
+      throw Error("exact article ID and approved revision version required");
+    const unlock = lock(path.join(home, "run.lock"));
+    try {
+      const result = await controlledHook(
+        action,
+        configFile,
+        readState(path.join(home, "state.json")),
+        `${sourceRemId}:${articleId}`,
+      );
+      if (!result.updates?.some((u) => u.id === sourceRemId))
+        throw Error("revision unconfirmed, inspect existing receipt");
+      console.log(JSON.stringify(result));
+    } finally {
+      unlock();
+    }
+    return;
+  }
   if (action === "publish-now" && !sourceRemId)
     throw new Error("publish-now requires an exact approved source");
   const release = [
@@ -892,6 +944,9 @@ async function main(): Promise<void> {
           ? "cache"
           : "upload";
     const publisher = new ZhihuPublisher(config, diagramMode);
+    if (activeState) publisher.referenceState = activeState;
+    else if (action === "preview")
+      publisher.referenceState = readState(path.join(home, "state.json"));
     if (
       ["run", "tick", "audit", "publish-now", "adopt", "draft", "approve-draft"].includes(action)
     ) {
@@ -1016,6 +1071,10 @@ async function main(): Promise<void> {
         if (!draft?.draftId) throw new Error("no review draft for this source");
         if (!eligibleArticleSource(draft.source))
           throw new Error("ineligible article source for review");
+        if (hasReferences(draft.source.nodes)) {
+          const current = await matchesCurrentReferences(config, state, draft);
+          if (!current) throw Error("reference_changed_review_required");
+        }
         const cloud = await publisher.readDraft(draft.draftId);
         if (
           cloud.id !== draft.draftId ||

@@ -241,6 +241,8 @@ export async function publishPreparedArticles(options: {
   validateArticle(source, prepared, state);
   const pending = await publisher.prepare(source.nodes, "待发布", draft.seriesLabel);
   if (
+    pending.referenceVersion !== draft.referenceVersion ||
+    prepared.referenceVersion !== draft.referenceVersion ||
     pending.title !== draft.title ||
     pending.text !== draft.text ||
     pending.format !== draft.format ||
@@ -274,6 +276,8 @@ export async function publishPreparedArticles(options: {
     .format(options.currentTime?.() ?? options.now)
     .replaceAll("-", ".");
   const stamped = await publisher.prepare(source.nodes, firstPublishedAt, seriesLabel);
+  if (stamped.referenceVersion !== draft.referenceVersion)
+    throw Error("reference_changed_review_required");
   if (mentionIdentity(stamped.mentionBindings) !== mentionIdentity(draft.mentionBindings))
     throw new Error("mention identity changed before submission");
   if (!manual && publicationSlot(options.currentTime?.() ?? options.now) !== slot)
