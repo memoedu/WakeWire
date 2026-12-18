@@ -173,6 +173,33 @@ async function fixture() {
 }
 
 describe("prepared Zhihu publication without RemNote", () => {
+  it("uses the same frozen draft date for approval and submission, separate from the body", async () => {
+    const f = await fixture();
+    const draft = f.state.drafts?.[0];
+    if (!draft) throw Error("missing draft");
+    delete draft.reviewMode;
+    draft.source.draftCompletedOn = "2025.11.21";
+    const prepare = f.publisher.prepare;
+    const body = await prepare(draft.source.nodes);
+    f.publisher.prepare = async (rows, stamp, _series, date) => {
+      if (!stamp) return prepare(rows);
+      const text = `${body.text}初稿完成于 ${date}`;
+      return { ...body, text, html: `<p>${text}</p>` };
+    };
+    const dated = await f.publisher.prepare(
+      draft.source.nodes,
+      "待发布",
+      undefined,
+      draft.source.draftCompletedOn,
+    );
+    Object.assign(draft, dated);
+    f.cloud.text = dated.text;
+    expect(
+      await publishPreparedArticles({ ...f.options, manualSourceRemId: "source" }),
+    ).toMatchObject({ published: 1 });
+    expect(f.cloud.text).toBe(dated.text);
+    expect(f.state.receipts[0]?.bodyText).toBe(body.text);
+  });
   it("requires a matching column route and frozen marker for direct text submissions", async () => {
     const f = await fixture();
     const draft = f.state.drafts?.[0];

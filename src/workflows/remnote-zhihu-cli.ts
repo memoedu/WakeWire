@@ -14,6 +14,7 @@ import {
   type ArticleRem,
   type ArticleState,
   adoptPublishedArticle,
+  applyDraftDate,
   articleMarker,
   type CloudDraft,
   type ColumnDocument,
@@ -199,6 +200,54 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
       for (const documentRemId of matches) documents.push({ ...column, documentRemId });
     }
     this.columnDocuments = documents;
+  }
+  async dateTrash(): Promise<string> {
+    if (!this.boundKb) throw Error("draft_date_requires_bound_library");
+    const page = z
+      .object({
+        results: z.array(ArticleRemSchema),
+        hasMore: z.boolean().optional(),
+        truncated: z.boolean().optional(),
+      })
+      .parse(
+        await this.call("remnote_search", {
+          query: "trash",
+          view: "full",
+          contentMode: "none",
+          limit: 150,
+        }),
+      );
+    const roots = page.results.filter(
+      (n) => n.title === "trash" && !n.parentRemId && n.remType === "document",
+    );
+    const id = roots[0]?.remId;
+    if (page.hasMore || page.truncated || roots.length !== 1 || !id)
+      throw Error("draft_date_trash_ambiguous");
+    const trash = await this.read(id);
+    if (
+      trash.remId !== id ||
+      trash.parentRemId ||
+      trash.title !== "trash" ||
+      trash.remType !== "document"
+    )
+      throw Error("draft_date_trash_changed");
+    // Windows loopback reports the two live identities separately. Guarded
+    // deployments additionally report the pinned write policy on both routes.
+    const live = z.object({
+      connected: z.literal(true),
+      kbWriteGuard: z
+        .object({ expectedKbId: z.literal(this.boundKb), writesAllowed: z.literal(true) })
+        .optional(),
+    });
+    const general = live
+      .extend({ acceptWriteOperations: z.literal(true), knowledgeBaseId: z.literal(this.boundKb) })
+      .parse(await this.call("remnote_status", {}));
+    const bulk = live
+      .extend({ kbId: z.literal(this.boundKb), busy: z.literal(false) })
+      .parse(await this.call("bulk_import_status", {}));
+    if (Boolean(general.kbWriteGuard) !== Boolean(bulk.kbWriteGuard))
+      throw Error("draft_date_guard_mismatch");
+    return id;
   }
   private boundKb: string | undefined;
   override async connect(url: string, knowledgeBaseId?: string): Promise<void> {
@@ -474,6 +523,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     nodes: ArticleNode[],
     firstPublishedAt?: string,
     seriesLabel?: string,
+    draftCompletedOn?: string,
   ): Promise<{
     title: string;
     html: string;
@@ -492,6 +542,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     );
     const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
       nodes: projection.nodes,
+      ...(draftCompletedOn && this.config.unified ? { draftCompletedOn } : {}),
       ...(firstPublishedAt && !this.config.unified ? { firstPublishedAt } : {}),
       ...(seriesLabel && !this.config.unified ? { seriesLabel } : {}),
       ...(this.config.aiGeneratedTagRemId
@@ -573,7 +624,12 @@ export class ZhihuPublisher implements ArticlePublisher {
 async function matchesCurrentReferences(config: Config, state: ArticleState, draft: ArticleDraft) {
   const publisher = new ZhihuPublisher(config, "cache");
   publisher.referenceState = state;
-  const prepared = await publisher.prepare(draft.source.nodes, "待发布", draft.seriesLabel);
+  const prepared = await publisher.prepare(
+    draft.source.nodes,
+    "待发布",
+    draft.seriesLabel,
+    draft.source.draftCompletedOn,
+  );
   return (
     prepared.referenceVersion === draft.referenceVersion &&
     prepared.title === draft.title &&
@@ -1143,9 +1199,13 @@ async function main(): Promise<void> {
     if (action === "preview" && sourceRemId && !source)
       throw new Error("no eligible marked source for preview");
     if (action === "preview" && source) {
+      if (publisher.referenceState)
+        await applyDraftDate(remnote, source, publisher.referenceState, now);
       const prepared = await publisher.prepare(
         source.nodes,
         config.columnRouting ? "待发布" : undefined,
+        undefined,
+        source.draftCompletedOn,
       );
       const columns = await resolveArticleColumns(publisher, source);
       const file = path.join(home, "preview.html");

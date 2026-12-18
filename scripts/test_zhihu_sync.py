@@ -10,6 +10,23 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_unified_draft_footer_round_trip_and_author_edits(self):
+        from zhihu_sync import adapter
+        source,article=fixture()
+        source['nodes'][1].update(text='Independent article body',richText=[{'text':'Independent article body'}])
+        date='2026.11.21'
+        prepared=adapter.main({'action':'prepare','nodes':source['nodes'],'draftCompletedOn':date})
+        article['content']=prepared['html']
+        self.assertTrue(article['content'].endswith('<p>初稿完成于 2026.11.21</p>'))
+        self.assertNotIn('首次发布时间',prepared['text'])
+        request=dict(plainBody=True,draftCompletedOn=date,article=article,source=source,baseline=source)
+        self.assertEqual(main(dict(request,action='plan'))['changes'],[])
+        self.assertEqual(main(dict(request,action='metadata'))['body'],adapter.prepare(source['nodes'])['html'])
+        self.assertEqual(main(dict(request,action='metadata',draftCompletedOn=None))['body'],article['content'])
+        article['content']=article['content'].replace('11.21','11.23')
+        with self.assertRaisesRegex(ValueError,'sync_draft_date_changed'):
+            main(dict(request,action='plan'))
+
     def test_unchanged_author_body_ignores_generated_footer(self):
         source,article=fixture()
         plan=main({'action':'plan','source':source,'baseline':source,'article':article})

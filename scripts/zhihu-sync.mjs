@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
 import {ArticleRemNoteMcp,ZhihuPublisher} from '../dist/workflows/remnote-zhihu-cli.js';
-import {eligibleArticleSource,snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
+import {applyDraftDate,eligibleArticleSource,snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
 import {auditArticles,articleFeedback} from '../dist/workflows/remnote-zhihu-review.js';
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{out:{type:'string'},bindings:{type:'string'},apply:{type:'boolean',default:false}}});
@@ -48,7 +48,8 @@ try{
    const article=articles.find(a=>String(a.id)===receipt.articleId);assert(article);
    const source=await snapshotArticle(reader,receipt.source.remId,Boolean(receipt.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    const baseline=sync.articles[receipt.articleId]?.sourceBaseline??receipt.source;
-   const plan=await helper({action:'plan',source,baseline,article});
+   if(receipt.source.draftCompletedOn)source.draftCompletedOn=receipt.source.draftCompletedOn;
+   const plan=await helper({action:'plan',draftCompletedOn:source.draftCompletedOn,source,baseline,article});
    if(source.omittedRedRemIds||baseline.omittedRedRemIds)assert(plan.changes.every(row=>row.oldId&&!row.parentChanged),'sync_red_filter_structure_requires_review');
    plans.push(plan);captures.push({articleId:receipt.articleId,source,article});
   }
@@ -62,7 +63,8 @@ try{
    const proof=[];
    for(const item of captures){
     const source=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
-    const verified=await helper({action:'verify',source,before:item.source,article:item.article});proof.push({articleId:item.articleId,...verified});
+    if(item.source.draftCompletedOn)source.draftCompletedOn=item.source.draftCompletedOn;
+    const verified=await helper({action:'verify',draftCompletedOn:source.draftCompletedOn,source,before:item.source,article:item.article});proof.push({articleId:item.articleId,...verified});
     sync.articles[item.articleId]={sourceId:source.remId,sourceBaseline:source,publishedSnapshot:item.article,lastPullAt:new Date().toISOString(),publicationFooter:verified.publicationFooter};
    }
    atomic(syncFile,sync);atomic(path.join(bundle,'verification.json'),proof);
@@ -83,9 +85,10 @@ try{
   const pending=[];
   for(const item of clouds){
    const source=scan.sources.find(s=>s.remId===item.binding.sourceId);assert(source,'Source is no longer eligible');
+   await applyDraftDate(reader,source,state,new Date(),values.apply?()=>atomic(stateFile,state):undefined);
    validateArticle(source,await publisher.prepare(source.nodes),state);
    const seriesLabel=day?`第${item.existingOrdinal??++maxOrdinal} 篇 | day ${day}`:undefined;
-   const prepared=await publisher.prepare(source.nodes,'待发布',seriesLabel);
+   const prepared=await publisher.prepare(source.nodes,'待发布',seriesLabel,source.draftCompletedOn);
    const raw=await helper({action:'read-draft',id:item.binding.draftId});pending.push({...item,source,prepared,seriesLabel,rawBefore:raw});
   }
   capture('drafts-before.json',pending);capture('state-before.json',state);
@@ -94,6 +97,7 @@ try{
    const journal={drafts:[]};atomic(path.join(bundle,'push-journal.json'),journal);
    for(const item of pending){
     const fresh=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);assert(eligibleArticleSource(item.source,fresh),'Ineligible draft source');assert.equal(fresh.fingerprint,item.source.fingerprint,'Source changed during sync');assert.equal(fresh.parentRemId,item.source.parentRemId);
+    if(item.source.draftCompletedOn)fresh.draftCompletedOn=item.source.draftCompletedOn;
     if(item.source.columnParent)fresh.columnParent=item.source.columnParent;
     if(item.source.columnTargets)fresh.columnTargets=item.source.columnTargets;
     if(item.source.archiveBinding)fresh.archiveBinding=item.source.archiveBinding;

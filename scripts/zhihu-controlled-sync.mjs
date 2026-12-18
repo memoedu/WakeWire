@@ -33,7 +33,7 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion)])).digest('hex');
 }
 export async function auditControlled(o){
- const {snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
@@ -79,7 +79,7 @@ export async function auditControlled(o){
    }
    let baselineArticle=base.publishedSnapshot??base.articleBaseline;
    if(!baselineArticle){
-    const prepared=await publisher.prepare(base.sourceBaseline.nodes,'待发布',base.seriesLabel);
+    const prepared=await publisher.prepare(base.sourceBaseline.nodes,'待发布',base.seriesLabel,base.sourceBaseline.draftCompletedOn);
     assert.equal(prepared.title,base.cloudBaseline.title);
     assert.equal(prepared.text,base.cloudBaseline.text);assert.equal(prepared.format,base.cloudBaseline.format);
     baselineArticle={id:item.id,title:prepared.title,content:prepared.html,author:{id:cfg.accountId},state:'draft'};
@@ -98,7 +98,14 @@ export async function auditControlled(o){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
     assert(atom(await publisher.syncModel('view',{article:remote}),item.receipt),'sync_baseline_cloud_changed');
    }
-   const decision=linksOnly?{direction:'none'}:promotion?{direction:'local'}:await publisher.syncModel('reconcile',{baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
+   const draftCompletedOn=base.sourceBaseline.draftCompletedOn;
+   if(!item.published||promotion)await applyDraftDate(reader,source,state,new Date(),o.saveState);
+   else if(item.source.draftCompletedOn)source.draftCompletedOn=item.source.draftCompletedOn;
+   const decision=linksOnly?{direction:'none'}:promotion?{direction:'local'}:await publisher.syncModel('reconcile',{draftCompletedOn,baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
+   if(source.draftCompletedOn!==draftCompletedOn){
+    if(!['none','local'].includes(decision.direction))throw Error('sync_draft_date_conflict');
+    decision.direction='local';
+   }
    if(decision.direction==='conflict')throw Error(decision.code);
    if(decision.direction==='none'&&item.published&&item.receipt.referenceVersion){
     const projection=await publisher.prepare(source.nodes);
@@ -108,7 +115,7 @@ export async function auditControlled(o){
     const revision=sync.revisions[item.id];if(revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly)){revision.stage='cancelled';delete revision.issue;o.saveSync();}
     report(item.id,title,'unchanged',undefined,sync.revisions[item.id]?.previewId);continue;
    }
-   const meta=await publisher.syncModel('metadata',{article:item.published?baselineArticle:remote});
+   const meta=await publisher.syncModel('metadata',{draftCompletedOn,article:item.published?baselineArticle:remote});
    if(decision.pullPlan){
     // Persist a recovery fence before RemNote writes. Unknown operations are never replayed.
     const bundle=o.bundle(item.id);
@@ -116,12 +123,13 @@ export async function auditControlled(o){
     await o.apply(decision.pullPlan,bundle);
     const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
     checkRoot(fresh);
+    if(source.draftCompletedOn)fresh.draftCompletedOn=source.draftCompletedOn;
     if(source.columnParent)fresh.columnParent=source.columnParent;
     if(source.columnTargets)fresh.columnTargets=source.columnTargets;
     if(source.archiveBinding)fresh.archiveBinding=source.archiveBinding;
     if(source.tagTrigger)fresh.tagTrigger=source.tagTrigger;
     assert(source.nodes.every(n=>fresh.nodes.some(f=>f.remId===n.remId)),'sync_original_identity_lost');
-    if(decision.direction==='remote')await publisher.syncModel('verify',{source:fresh,before:source,article:remote});
+    if(decision.direction==='remote')await publisher.syncModel('verify',{draftCompletedOn,source:fresh,before:source,article:remote});
     else{
      const changed=new Map(decision.pullPlan.changes.map(n=>[n.id,n]));
      for(const old of source.nodes){const actual=fresh.nodes.find(n=>n.remId===old.remId);assert(same(actual.richText,changed.get(old.remId)?.runs??old.richText),'sync_merge_readback_mismatch');assert.equal(actual.parentRemId,old.parentRemId);}
@@ -134,14 +142,14 @@ export async function auditControlled(o){
     if(item.published){
      const cloud=await publisher.verify(item.id),captured=await publisher.syncModel('view',{article:remote});
      assert(atom(cloud,captured)&&cloud.authorId===cfg.accountId&&matchesReceiptColumns(cloud.columnIds,item.receipt,cfg.columnId),'sync_remote_changed_before_baseline');
-     const currentMeta=await publisher.syncModel('metadata',{article:remote});
+     const currentMeta=await publisher.syncModel('metadata',{draftCompletedOn,article:remote});
      const bodyView=await publisher.syncModel('view',{article:{...remote,content:currentMeta.body}});
      Object.assign(item.receipt,cloud,{html:remote.content,source,bodyText:bodyView.text,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel});o.saveState();
      sync.articles[item.id]=value;if(sync.revisions[item.id])sync.revisions[item.id].stage='cancelled';
     }
     else{
      const cloud=await publisher.readDraft(item.id);
-     const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined);
+     const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined,source.draftCompletedOn);
      assert(atom(cloud,prepared),'sync_remote_projection_requires_review');
      if(!prepared.referenceVersion)delete item.draft.referenceVersion;
      Object.assign(item.draft,prepared,{source,status:'review',reviewMode:'automatic',seriesLabel:meta.seriesLabel??undefined});
@@ -150,7 +158,7 @@ export async function auditControlled(o){
     delete sync.operations[item.id];o.saveSync();report(item.id,title,'synchronized');continue;
    }
    const bodyPrepared=await publisher.prepare(source.nodes);
-   const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined);
+   const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined,source.draftCompletedOn);
    assert(bodyPrepared.referenceVersion===prepared.referenceVersion,'sync_reference_changed');
    if(item.published&&!promotion&&prepared.referenceVersion&&atom(prepared,await publisher.syncModel('view',{article:remote}))){
     if(pending?.stage==='approved')pending.stage='cancelled';
@@ -276,7 +284,7 @@ export async function publishControlled(o){
   try{
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    if(revision.promotion)assert(revision.source.nodes[0]?.remType==='document'&&revision.source.nodes[0]?.remId===revision.source.remId,'sync_document_required');
-   const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined);
+   const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined,revision.source.draftCompletedOn);
    assert(atom(frozen,revision.prepared)&&frozen.referenceVersion===revision.prepared.referenceVersion,'sync_revision_frozen_changed');
    const preview=await publisher.readDraft(revision.previewId);assert(atom(preview,revision.preview),'sync_revision_preview_edited');
    const current=await publisher.syncModel('read-article',{id:revision.articleId});
@@ -302,8 +310,9 @@ export async function seedControlled(o){
   // A normal audit can refresh a draft's links even without a RemNote edit.
   // Only advance after both editor and independent readback match that exact draft.
   const existing=collection[key];
-  if(existing&&(item.published||(!item.saved.referenceVersion&&!existing.referenceVersion)||
-    (existing.referenceVersion===item.saved.referenceVersion&&existing.draftId===item.id)))continue;
+  const sameDate=existing?.sourceBaseline?.draftCompletedOn===item.saved.source.draftCompletedOn;
+  if(existing&&(item.published||(sameDate&&existing.referenceVersion===item.saved.referenceVersion&&
+    (!item.saved.referenceVersion||existing.draftId===item.id))))continue;
   const actual=item.published?await o.publisher.verify(item.id):await o.publisher.readDraft(item.id);
   if(!atom(actual,item.saved))continue;
   const raw=await o.publisher.syncModel('read-article',{id:item.id,draft:!item.published});
