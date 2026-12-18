@@ -39,6 +39,7 @@ it("isolates only a confirmed non-Document link error in queue metadata", async 
               parentId: key === "queue" ? null : "queue",
               children: key === "queue" ? ["before", "bad", "after"] : [],
               meta: { document },
+              text: [{ i: "m", text: "%%blocked" }],
             },
           ],
         });
@@ -53,6 +54,11 @@ it("isolates only a confirmed non-Document link error in queue metadata", async 
     expect(children.map((n) => n.remId)).toEqual(["before", "bad", "after"]);
     expect(children[1]).toMatchObject({ title: "", remType: "text" });
     await expect(reader.children("body")).rejects.toThrow("unsafe link");
+    reader.secondary = { documentRemId: "queue", publishedTagRemId: "done" };
+    expect((await reader.queueChildren("queue"))[1]).toMatchObject({
+      title: "",
+      unreadableMarkedRoot: true,
+    });
     document = true;
     await expect(reader.queueChildren("queue")).rejects.toThrow("unsafe link");
     wrongKb = true;

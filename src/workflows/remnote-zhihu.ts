@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { allChildren, losslessTitle, type RemNode, type RemNoteReader } from "./remnote-todo.js";
 
 export interface ArticleRem extends RemNode {
+  unreadableMarkedRoot?: true;
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
 export interface ArticleBinding {
@@ -534,6 +535,41 @@ export function documentSource(source: ArticleSource): boolean {
   return root?.remId === source.remId && root.remType === "document";
 }
 
+function shortRootType(type: string | undefined): boolean {
+  return type === "text" || type === "concept" || type === "descriptor" || type === "dailyDocument";
+}
+
+// Publication can run offline. Verify the frozen physical route against the configured
+// secondary binding, and check that same route again whenever a fresh read is available.
+export function eligibleArticleSource(
+  source: ArticleSource,
+  secondary: ArticleBinding | undefined,
+  current: ArticleSource = source,
+): boolean {
+  if (source.remId !== current.remId) return false;
+  if (documentSource(source) && documentSource(current)) return true;
+  if (
+    !secondary ||
+    source.archiveBinding?.documentRemId !== secondary.documentRemId ||
+    source.archiveBinding.publishedTagRemId !== secondary.publishedTagRemId
+  )
+    return false;
+  const root = source.nodes[0];
+  if (!root || !shortRootType(root.remType) || !articleMarker(root.title)) return false;
+  return [source, current].every((snapshot) => {
+    const node = snapshot.nodes[0];
+    return (
+      !snapshot.tagTrigger &&
+      snapshot.parentRemId === secondary.documentRemId &&
+      node?.remId === source.remId &&
+      node.parentRemId === secondary.documentRemId &&
+      node.remType === root.remType &&
+      articleMarker(node.title) === articleMarker(root.title) &&
+      isPublicationDraft(snapshot) === (articleMarker(node.title) === "%%")
+    );
+  });
+}
+
 export async function scanArticles(
   remnote: ArticleReader,
   documentRemId: string,
@@ -617,6 +653,7 @@ async function scanBinding(
   const seen = new Set<string>();
   let taggedCount = 0;
   let taggedAwaitingMarker = 0;
+  const short = remnote.secondary?.documentRemId === documentRemId ? remnote.secondary : undefined;
   const direct = await queueChildren(remnote, documentRemId);
   const writing = direct.filter((node) => node.title === WRITING_BUCKET);
   if (writing.length > 1 || writing[0]?.remType === "portal")
@@ -627,14 +664,21 @@ async function scanBinding(
         throw new Error("source scan contains duplicate or nonphysical children");
       seen.add(child.remId);
       if (seen.size > 20000) throw new Error("source exceeds safety bounds");
+      if (short && parent === documentRemId && child.unreadableMarkedRoot) {
+        blocked.push(child.remId);
+        continue;
+      }
       const marker = articleMarker(child.title);
       const promoting = parent !== documentRemId;
       if (!marker || (promoting && marker !== "%")) continue;
-      if (child.remType !== "document") continue;
+      if (child.remType !== "document" && (promoting || !short || !shortRootType(child.remType)))
+        continue;
       try {
         const source = await snapshotArticle(remnote, child.remId, false, aiGeneratedTagRemId);
+        if (short) source.archiveBinding = short;
         if (
-          !documentSource(source) ||
+          !eligibleArticleSource(source, short) ||
+          source.nodes[0]?.remType !== child.remType ||
           source.parentRemId !== parent ||
           articleMarker(source.nodes[0]?.title ?? "") !== marker
         )
@@ -1129,7 +1173,7 @@ export async function runArticles(options: {
   if (account.columnId !== options.columnId) throw new Error("publishing column changed");
   const fresh = await sourceSnapshot(remnote, source);
   if (
-    !documentSource(fresh) ||
+    !eligibleArticleSource(source, remnote.secondary, fresh) ||
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId ||
     articleMarker(fresh.nodes[0]?.title ?? "") !== articleMarker(source.nodes[0]?.title ?? "")
@@ -1307,7 +1351,7 @@ export async function adoptPublishedArticle(options: {
     );
   const fresh = await sourceSnapshot(remnote, source);
   if (
-    !documentSource(fresh) ||
+    !eligibleArticleSource(source, remnote.secondary, fresh) ||
     fresh.fingerprint !== source.fingerprint ||
     fresh.parentRemId !== source.parentRemId
   )

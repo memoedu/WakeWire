@@ -235,6 +235,29 @@ describe("RemNote to Zhihu publishing", () => {
     };
     return { ...f, cloud, audit, creations: () => creations };
   }
+  it.each(["%", "%%"])(
+    "audits a direct short text root with %s without publication",
+    async (marker) => {
+      const f = reviewFixture();
+      f.remnote.secondary = { documentRemId: "short", publishedTagRemId: "archived" };
+      f.remnote.tagged = async () => ({ results: [] });
+      f.remnote.updateTags = async () => {};
+      f.nodes.set("short", { remId: "short", title: "Renamed", remType: "document" });
+      f.nodes.set("archived", { remId: "archived", parentRemId: "short", title: "已发布" });
+      Object.assign(f.nodes.get("one") as RemNode, {
+        parentRemId: "short",
+        title: `${marker}first`,
+        remType: "text",
+      });
+      f.nodes.delete("two");
+      const opts = { ...f.audit, publishedTagRemId: "published" };
+      expect(await auditArticles(opts)).toMatchObject({ approved: 1, blocked: 0, published: 0 });
+      expect(await auditArticles(opts)).toMatchObject({ approved: 1, blocked: 0, published: 0 });
+      expect(f.creations()).toBe(1);
+      expect(f.state.drafts?.[0]?.source.archiveBinding).toEqual(f.remnote.secondary);
+      expect(f.posts()).toBe(0);
+    },
+  );
   it("maps all review slots two hours before publication and rolls tomorrow in Shanghai", () => {
     for (const hour of [1, 7, 12])
       expect(reviewSlot(new Date(`2026-11-14T${String(hour).padStart(2, "0")}:30:00Z`))).toBe(
@@ -412,7 +435,7 @@ describe("RemNote to Zhihu publishing", () => {
     expect(root.title).toBe("External title");
   });
   it.each(["text", "concept", "dailyDocument", undefined])(
-    "ignores non-Document roots (%s) in both queues, including working drafts and promotions",
+    "ignores non-Document roots (%s) in primary and external sources, including working drafts and promotions",
     async (remType) => {
       const f = taggedFixture();
       f.nodes.set("writing", { remId: "writing", title: "撰写中", parentRemId: "doc" });
@@ -1331,12 +1354,72 @@ describe("unified article queue", () => {
     });
     return f;
   }
-  it("combines both inputs without lifting ordinary notes or losing archive routing", async () => {
+  it.each(["text", "concept", "descriptor", "dailyDocument"])(
+    "allows %s only directly under the secondary document",
+    async (remType) => {
+      const f = unified();
+      f.nodes.set("primary", { remId: "primary", parentRemId: "doc", title: "%primary", remType });
+      f.nodes.set("nested", {
+        remId: "nested",
+        parentRemId: "archived",
+        title: "%nested",
+        remType,
+      });
+      f.nodes.set("writing", { remId: "writing", parentRemId: "short", title: "撰写中" });
+      f.nodes.set("promote", {
+        remId: "promote",
+        parentRemId: "writing",
+        title: "%promote",
+        remType,
+      });
+      f.nodes.set("unmarked", { remId: "unmarked", parentRemId: "short", title: "%%%no", remType });
+      f.nodes.set("outside", {
+        remId: "outside",
+        parentRemId: "elsewhere",
+        title: "%outside",
+        remType,
+        tags: [{ tagRemId: "short", name: "Short" }],
+      });
+      f.nodes.set("short-text", {
+        remId: "short-text",
+        parentRemId: "short",
+        title: "%yes",
+        remType,
+        tags: [{ tagRemId: "short", name: "Short" }],
+      });
+      f.nodes.set("body", { remId: "body", parentRemId: "short-text", title: "%detail", remType });
+      const scan = await scanArticles(f.remnote, "doc", "published");
+      expect(scan.sources.map((s) => s.remId)).toEqual([
+        "external",
+        "old-note",
+        "short-doc",
+        "short-text",
+      ]);
+      expect(scan.promotions).toEqual([]);
+      expect(scan.sources.at(-1)?.nodes[1]?.text).toBe("%detail");
+    },
+  );
+  it("isolates an unreadable marked root and rejects a changed physical parent", async () => {
+    const f = unified();
+    f.nodes.set("bad", {
+      remId: "bad",
+      title: "",
+      parentRemId: "short",
+      unreadableMarkedRoot: true,
+    });
+    const read = f.remnote.read;
+    f.remnote.read = async (id) =>
+      id === "old-note" ? { ...(await read(id)), parentRemId: "elsewhere" } : read(id);
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    expect(scan.blocked.sort()).toEqual(["bad", "old-note"]);
+    expect(scan.sources.map((s) => s.remId)).toEqual(["external", "short-doc"]);
+  });
+  it("combines both inputs without losing archive routing", async () => {
     const f = unified();
     const scan = await scanArticles(f.remnote, "doc", "published");
-    expect(scan.sources.map((s) => s.remId)).toEqual(["external", "short-doc"]);
+    expect(scan.sources.map((s) => s.remId)).toEqual(["external", "old-note", "short-doc"]);
     expect(scan.sources[1]?.archiveBinding).toEqual(f.remnote.secondary);
-    const source = scan.sources[1];
+    const source = scan.sources[2];
     if (!source) throw Error("missing article");
     const { archiveArticle } = await import("./remnote-zhihu.js");
     await archiveArticle(f.remnote, "doc", {
@@ -1357,7 +1440,7 @@ describe("unified article queue", () => {
     const f = unified();
     f.nodes.get("external")?.tags?.push({ tagRemId: "short", name: "Short" });
     const scan = await scanArticles(f.remnote, "doc", "published");
-    expect(scan.sources.map((s) => s.remId)).toEqual(["short-doc"]);
+    expect(scan.sources.map((s) => s.remId)).toEqual(["old-note", "short-doc"]);
     expect(scan.blocked).toEqual(["external"]);
   });
 });

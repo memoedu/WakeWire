@@ -14,8 +14,9 @@ import {
   type ArticleRem,
   type ArticleState,
   adoptPublishedArticle,
+  articleMarker,
   type CloudDraft,
-  documentSource,
+  eligibleArticleSource,
   ensureArticleBucket,
   isPublicationDraft,
   type MentionBinding,
@@ -185,6 +186,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
             z.object({
               id: z.literal(id),
               parentId: z.string().nullable(),
+              text: z.array(z.unknown()).optional(),
               children: z.array(z.string().min(1)).max(20000),
               meta: z.object({ document: z.boolean() }),
             }),
@@ -206,8 +208,31 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         if (!(error instanceof Error && error.cause instanceof UnsafeLinkReadError)) throw error;
         const node = await native(id);
         if (node.parentId !== parentRemId || node.meta.document) throw error;
-        // This non-Document cannot be a source. Never render or forward its URL.
-        children.push({ remId: id, parentRemId, title: "", remType: "text" });
+        // Inspect only the marker. Never use native content to bypass link validation.
+        let blocked = false;
+        if (parentRemId === this.secondary?.documentRemId) {
+          if (!node.text) throw error;
+          const label = node.text
+            .map((part) =>
+              typeof part === "string"
+                ? part
+                : part &&
+                    typeof part === "object" &&
+                    "text" in part &&
+                    typeof part.text === "string"
+                  ? part.text
+                  : "…",
+            )
+            .join("");
+          blocked = Boolean(articleMarker(label));
+        }
+        children.push({
+          remId: id,
+          parentRemId,
+          title: "",
+          remType: "text",
+          ...(blocked ? { unreadableMarkedRoot: true } : {}),
+        });
       }
     }
     const after = (await native(parentRemId)).children;
@@ -841,6 +866,7 @@ async function main(): Promise<void> {
           now,
           currentTime: () => new Date(),
 
+          secondary: remnote.secondary,
           manualSourceRemId: sourceRemId as string,
           ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
         });
@@ -933,7 +959,8 @@ async function main(): Promise<void> {
               (item.status === "ready" && item.reviewMode === "automatic")),
         );
         if (!draft?.draftId) throw new Error("no review draft for this source");
-        if (!documentSource(draft.source)) throw new Error("review requires a Document source");
+        if (!eligibleArticleSource(draft.source, remnote.secondary))
+          throw new Error("ineligible article source for review");
         const cloud = await publisher.readDraft(draft.draftId);
         if (
           cloud.id !== draft.draftId ||
