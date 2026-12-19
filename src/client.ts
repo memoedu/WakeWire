@@ -29,7 +29,7 @@ export interface ApiResponse<T = unknown> {
 
 export async function apiFetch<T = unknown>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<ApiResponse<T>> {
   const state = readDaemonState();
   if (!state) throw new DaemonNotRunningError("no state file");
@@ -37,6 +37,7 @@ export async function apiFetch<T = unknown>(
   try {
     response = await fetch(`http://127.0.0.1:${state.port}${path}`, {
       method: init.method ?? "GET",
+      ...(init.signal ? { signal: init.signal } : {}),
       headers: {
         authorization: `Bearer ${state.token}`,
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
@@ -44,8 +45,10 @@ export async function apiFetch<T = unknown>(
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
   } catch (err) {
+    init.signal?.throwIfAborted();
     throw new DaemonNotRunningError(err instanceof Error ? err.message : String(err));
   }
   const body = (await response.json().catch(() => ({}))) as T;
+  init.signal?.throwIfAborted();
   return { status: response.status, body };
 }

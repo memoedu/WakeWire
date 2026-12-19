@@ -1,11 +1,11 @@
 import http from "node:http";
 import readline from "node:readline/promises";
 import { OAuth2Client } from "google-auth-library";
-import { apiFetch } from "../client.js";
 import { openDatabase } from "../db/db.js";
 import { createStores } from "../db/repos.js";
 import type { Logger } from "../logging.js";
 import { createSecretStore, secretNames } from "../secrets/store.js";
+import { notifySourceRestart } from "./daemon-api.js";
 
 const GMAIL_SCOPE = "https://mail.google.com/"; // required for IMAP XOAUTH2
 
@@ -77,12 +77,7 @@ export async function authGmail(
   console.log(`Stored Gmail OAuth credentials for source ${sourceId} (${secrets.backend}).`);
 
   db.close();
-  try {
-    await apiFetch(`/api/sources/${sourceId}/restart`, { method: "POST" });
-    console.log("Daemon notified — the gmail source is (re)starting.");
-  } catch {
-    console.log("Daemon not running; the source will start with the next `wakewire start`.");
-  }
+  await notifySourceRestart(sourceId);
 }
 
 function receiveAuthCode(

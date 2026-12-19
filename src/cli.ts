@@ -9,9 +9,10 @@ import { authSlack } from "./cli/auth-slack.js";
 import { authWebhook } from "./cli/auth-webhook.js";
 import { runCodexSession } from "./cli/codex-session.js";
 import { configGet, configList, configSet } from "./cli/config-cmd.js";
+import { daemonHealth } from "./cli/daemon-api.js";
 import { daemonProcessAlive } from "./cli/daemon-process.js";
 import { installService, uninstallService } from "./cli/service.js";
-import { apiFetch, readDaemonState } from "./client.js";
+import { readDaemonState } from "./client.js";
 import { loadConfig } from "./config.js";
 import { runDaemon } from "./daemon/daemon.js";
 import { openDatabase } from "./db/db.js";
@@ -91,12 +92,12 @@ program
       return;
     }
     try {
-      const health = await apiFetch("/api/health");
-      console.log(JSON.stringify(health.body, null, 2));
+      console.log(JSON.stringify(await daemonHealth(), null, 2));
     } catch (err) {
-      console.log(
-        `daemon: state file exists (pid ${state.pid}) but API is unreachable: ${err instanceof Error ? err.message : err}`,
+      console.error(
+        `daemon: health check failed (pid ${state.pid}): ${err instanceof Error ? err.message : err}`,
       );
+      process.exitCode = 1;
     }
   });
 
