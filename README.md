@@ -117,7 +117,13 @@ instructions. See [SECURITY.md](SECURITY.md).
 | `wakewire_source_captures` | inspect captured raw payloads to author mappings |
 | `wakewire_source_remove` | stop and delete a source (and its secrets) |
 
-CLI (plumbing only): `wakewire init | start | stop | status | logs | auth gmail | service install | mcp`.
+Use `wakewire status` to check daemon health, queue depth and individual sources.
+The CLI waits up to 15 seconds for a health check or source restart. If an
+auth command says it saved credentials but could not confirm the restart, check
+the source in `wakewire status` before doing anything else. The CLI sends the
+restart once. If the daemon is stopped, it reads the saved settings at startup.
+
+Other commands include `wakewire init | start | stop | logs | auth | service install | mcp`.
 
 ## Routes
 

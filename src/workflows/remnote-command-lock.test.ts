@@ -5,13 +5,11 @@ import { describe, expect, it } from "vitest";
 import { commandLock, waitForCommandLock } from "./remnote-command-lock.js";
 
 describe("command writer lock", () => {
-  it("serializes independent writers, lets a scheduled scan wait and preserves the owner on timeout", async () => {
-    const base =
-      process.platform === "win32"
-        ? "D:/Artifacts/UnifiedCommandInbox/lock-tests"
-        : path.join(os.tmpdir(), "wakewire-command-lock-tests");
-    fs.mkdirSync(base, { recursive: true });
-    const folder = fs.mkdtempSync(path.join(base, "case-"));
+  it("serializes independent writers, lets a scheduled scan wait and preserves the owner on timeout", async ({
+    onTestFinished,
+  }) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "wakewire-lock-"));
+    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true }));
     const config = path.join(folder, "config.json");
     const release = commandLock(config);
     try {

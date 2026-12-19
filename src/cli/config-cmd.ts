@@ -1,8 +1,8 @@
-import { apiFetch } from "../client.js";
 import { AdapterNameSchema, settingKeys } from "../config.js";
 import { openDatabase } from "../db/db.js";
 import { createStores } from "../db/repos.js";
 import { assertLoopbackWsUrl } from "../sinks/codex-app-server.js";
+import { daemonHealth } from "./daemon-api.js";
 
 const KNOWN: Record<string, string> = {
   [settingKeys.adapter]: "codex sink: codex-app-server (default) | codex-sdk | codex-exec",
@@ -78,7 +78,7 @@ export async function configSet(key: string, value: string): Promise<void> {
   db.close();
   console.log(`${key} = ${value}`);
   try {
-    await apiFetch("/api/health");
+    await daemonHealth();
     console.log(
       "Note: the daemon is running — restart it to apply: wakewire stop && wakewire start --detach",
     );

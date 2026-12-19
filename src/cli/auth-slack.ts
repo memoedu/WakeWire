@@ -1,8 +1,8 @@
-import { apiFetch } from "../client.js";
 import { openDatabase } from "../db/db.js";
 import { createStores } from "../db/repos.js";
 import type { Logger } from "../logging.js";
 import { createSecretStore, secretNames } from "../secrets/store.js";
+import { notifySourceRestart } from "./daemon-api.js";
 import { promptHidden } from "./prompt.js";
 
 /**
@@ -66,10 +66,5 @@ export async function authSlack(
     `Stored Slack ${botToken ? "app + bot tokens" : "app token (no bot token — names will not resolve)"} for source ${sourceId} (${secrets.backend}).`,
   );
 
-  try {
-    await apiFetch(`/api/sources/${sourceId}/restart`, { method: "POST" });
-    console.log("Daemon notified — the slack source is (re)starting.");
-  } catch {
-    console.log("Daemon not running; the source will start with the next `wakewire start`.");
-  }
+  await notifySourceRestart(sourceId);
 }
