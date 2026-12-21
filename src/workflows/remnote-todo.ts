@@ -53,6 +53,22 @@ export interface TodoReceipt {
   threadId: string | null;
   turnId: string | null;
   dispatchStarted: boolean;
+  piRunId?: string;
+}
+
+export function acceptedCommand(receipt: TodoReceipt | null | undefined) {
+  if (
+    receipt?.id.startsWith("desktop-command:") &&
+    receipt.status === "delivered" &&
+    receipt.piRunId &&
+    /^[a-f0-9]{64}$/.test(receipt.piRunId) &&
+    receipt.threadId === null &&
+    receipt.turnId === null
+  )
+    return { piRunId: receipt.piRunId };
+  if (!receipt?.piRunId && receipt?.threadId && receipt.turnId)
+    return { threadId: receipt.threadId, turnId: receipt.turnId };
+  return null;
 }
 
 export interface TodoDispatcher {
@@ -393,14 +409,14 @@ export function losslessTitle(node: RemNode): string {
   return title;
 }
 
-/** Only a thread AND accepted first turn authorize the visible started marker. */
+/** A verified delivery authorizes the visible started marker. */
 export async function acknowledgeStarted(
   remnote: RemNoteReader,
   task: TodoTask,
   receipt: TodoReceipt,
   numbered = false,
 ): Promise<"marked" | "already-marked" | "changed"> {
-  if (!receipt.threadId || !receipt.turnId) throw new Error("first turn has not been acknowledged");
+  if (!acceptedCommand(receipt)) throw new Error("command has not been acknowledged");
   const current = await remnote.read(task.taskRemId);
   const expected = displayStartedTitle(task.title, numbered);
   if (

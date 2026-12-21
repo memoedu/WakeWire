@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { ensureStartedBucket } from "./remnote-command-sources.js";
 import {
+  acceptedCommand,
   acknowledgeStarted,
   allChildren,
   fingerprintTaskNodes,
@@ -180,7 +181,7 @@ export async function acknowledgeBatch(
   batch: CommandBatch,
   receipt: TodoReceipt,
 ): Promise<void> {
-  if (!receipt.threadId || !receipt.turnId) throw new Error("batch first turn is not accepted");
+  if (!acceptedCommand(receipt)) throw new Error("batch delivery is not accepted");
   if (batch.acknowledgedAt) return;
   const started = (await allChildren(remnote, batch.documentRemId)).find(
     (n) => n.title === "已开始",
