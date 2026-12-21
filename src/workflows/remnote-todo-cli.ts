@@ -32,6 +32,7 @@ import {
   verifyCommandSource,
 } from "./remnote-command-sources.js";
 import {
+  acceptedCommand,
   acknowledgeStarted,
   ensureQueued,
   type RemNode,
@@ -474,7 +475,9 @@ interface RunReport {
   scanned: number;
   markedTasks: number;
   prepared: Array<{ remId: string; promptSha256: string; characters: number }>;
-  acknowledged: Array<{ remId: string; threadId: string; turnId: string }>;
+  acknowledged: Array<
+    { remId: string } & ({ threadId: string; turnId: string } | { piRunId: string })
+  >;
   pending: string[];
   queueWait?: string;
   errors: Array<{ remId?: string; message: string }>;
@@ -837,7 +840,8 @@ async function runUnlocked(
             continue;
           }
         }
-        if (receipt?.threadId && receipt.turnId) {
+        const accepted = acceptedCommand(receipt);
+        if (receipt && accepted) {
           try {
             if (task.commandBatch) {
               await acknowledgeBatch(remnote, task.commandBatch, receipt);
@@ -847,8 +851,7 @@ async function runUnlocked(
               for (const member of task.commandBatch.members)
                 report.acknowledged.push({
                   remId: member.taskRemId,
-                  threadId: receipt.threadId,
-                  turnId: receipt.turnId,
+                  ...accepted,
                 });
             } else {
               await ensureStartedBucket(remnote, task);
@@ -859,8 +862,7 @@ async function runUnlocked(
                 await dispatcher.acknowledge?.(receipt.id);
               report.acknowledged.push({
                 remId,
-                threadId: receipt.threadId,
-                turnId: receipt.turnId,
+                ...accepted,
               });
             }
           } catch (error) {
