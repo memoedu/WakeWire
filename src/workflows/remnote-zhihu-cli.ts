@@ -32,6 +32,7 @@ import {
   WRITING_BUCKET,
 } from "./remnote-zhihu.js";
 import { hasRedForeground, markedSnapshotContent } from "./remnote-zhihu-native.js";
+import { articleReviewVersion, publicReviews } from "./remnote-zhihu-public-reviews.js";
 import {
   archivePreparedArticles,
   preparedPublicationSummary,
@@ -837,8 +838,8 @@ function readState(file: string): ArticleState {
 
 import { requireAuthorApproval, reviewAction } from "./platform-review.js";
 
-async function main(): Promise<void> {
-  const [requested, configFile, sourceRemId, articleId] = process.argv.slice(2);
+async function main(args = process.argv.slice(2), workbenchApproval = false): Promise<void> {
+  const [requested, configFile, sourceRemId, articleId] = args;
   const action = reviewAction(requested);
   const digest =
     action && ["digest", "digest-check", "publish-digest", "verify-digest"].includes(action);
@@ -854,6 +855,7 @@ async function main(): Promise<void> {
         "audit",
         "publish-now",
         "publish-revision",
+        "public-reviews",
         "adopt",
         "draft",
         "approve-draft",
@@ -863,7 +865,7 @@ async function main(): Promise<void> {
     !path.isAbsolute(configFile)
   )
     throw new Error(
-      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|publish-revision|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
+      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|publish-revision|public-reviews|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
     );
   const config = Config.parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
   for (const target of [config.python, config.cookieSnapshot])
@@ -871,6 +873,33 @@ async function main(): Promise<void> {
   if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(config.mcpUrl).hostname))
     throw new Error("RemNote endpoint must be loopback");
   const home = path.dirname(configFile);
+  if (action === "public-reviews") {
+    if (!config.unified || config.retired) throw Error("public_reviews_unavailable");
+    const review = publicReviews({
+      home,
+      accountId: config.accountId,
+      articles: config.unified.articlesEnabled,
+      revisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
+      digests: config.unified.digestEnabled,
+      readState: () => readState(path.join(home, "state.json")),
+      save: atomicJson,
+      execute: (command, target, version) => main([command, configFile, target, version], true),
+    });
+    if (sourceRemId === "list") {
+      console.log(JSON.stringify(review.list()));
+      return;
+    }
+    if (sourceRemId !== "approve" && sourceRemId !== "tick")
+      throw Error("invalid_public_reviews_action");
+    const release = lock(path.join(home, "run.lock"));
+    try {
+      if (sourceRemId === "approve") console.log(JSON.stringify(review.approve(articleId ?? "")));
+      else await review.tick();
+    } finally {
+      release();
+    }
+    return;
+  }
   if (digest) {
     if (
       !config.unified ||
@@ -880,7 +909,7 @@ async function main(): Promise<void> {
       throw new Error("digest is not enabled");
     if (action === "publish-digest" && (!sourceRemId || !articleId))
       throw new Error("exact digest date and approved version required");
-    const unlock = lock(path.join(home, "run.lock"));
+    const unlock = workbenchApproval ? () => {} : lock(path.join(home, "run.lock"));
     try {
       readState(path.join(home, "state.json"));
       const result = await new ZhihuPublisher(config).digest(home, action, sourceRemId, articleId);
@@ -929,7 +958,7 @@ async function main(): Promise<void> {
       !/^[a-f0-9]{64}$/u.test(articleId)
     )
       throw Error("exact article ID and approved revision version required");
-    const unlock = lock(path.join(home, "run.lock"));
+    const unlock = workbenchApproval ? () => {} : lock(path.join(home, "run.lock"));
     try {
       const result = await controlledHook(
         action,
@@ -947,18 +976,19 @@ async function main(): Promise<void> {
   }
   if (action === "publish-now" && !sourceRemId)
     throw new Error("publish-now requires an exact approved source");
-  const release = [
-    "run",
-    "tick",
-    "audit",
-    "publish-now",
-    "adopt",
-    "draft",
-    "approve-draft",
-    "init-writing",
-  ].includes(action)
-    ? lock(path.join(home, "run.lock"))
-    : () => {};
+  const release =
+    [
+      "run",
+      "tick",
+      "audit",
+      "publish-now",
+      "adopt",
+      "draft",
+      "approve-draft",
+      "init-writing",
+    ].includes(action) && !workbenchApproval
+      ? lock(path.join(home, "run.lock"))
+      : () => {};
   const remnote = new ArticleRemNoteMcp();
   if (config.unified) remnote.secondary = config.unified.secondary;
   let remnoteConnected = false;
@@ -1027,7 +1057,15 @@ async function main(): Promise<void> {
       };
       if (config.controlledSync && !fs.existsSync(stateFile)) shared.save();
       if (preparedPublication) {
-        requireAuthorApproval(state.drafts?.find((d) => d.source.remId === sourceRemId));
+        const draft = state.drafts?.find((d) => d.source.remId === sourceRemId);
+        if (workbenchApproval) {
+          if (
+            draft?.status !== "ready" ||
+            draft.reviewMode !== "automatic" ||
+            articleReviewVersion(config.accountId, draft) !== articleId
+          )
+            throw Error("workbench_review_version_changed");
+        } else requireAuthorApproval(draft);
         const result = await publishPreparedArticles({
           ...shared,
           now,
