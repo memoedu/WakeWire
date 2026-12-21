@@ -1,0 +1,310 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { ArticleDraft, ArticleState } from "./remnote-zhihu.js";
+import { eligibleArticleSource } from "./remnote-zhihu.js";
+
+type Kind = "article" | "revision" | "digest";
+type Status = "approved" | "submitting" | "public" | "uncertain" | "blocked";
+type Review = {
+  kind: Kind;
+  target: string;
+  draftId: string;
+  title: string;
+  revision: string;
+  executorVersion?: string;
+};
+type Job = Review & { status: Status; approvedAt: string };
+type RevisionRecord = {
+  articleId: string;
+  previewId: string;
+  prepared: { title: string };
+  stage: string;
+  version: string;
+};
+type DigestRecord = {
+  account: string;
+  day: string;
+  draftId: string;
+  title: string;
+  stage: string;
+  version: string;
+  approvedVersion?: string;
+  pinId?: string;
+};
+type Options = {
+  home: string;
+  accountId: string;
+  articles: boolean;
+  revisions: boolean;
+  digests: boolean;
+  readState(): ArticleState;
+  save(file: string, value: unknown): void;
+  execute(command: string, target: string, version: string): Promise<void>;
+};
+
+const versionPattern = /^[a-f0-9]{64}$/u;
+const platformId = /^[1-9]\d*$/u;
+const dayPattern = /^\d{4}-\d\d-\d\d$/u;
+
+function digestVersion(account: string, ...parts: unknown[]) {
+  return createHash("sha256")
+    .update(JSON.stringify([account, ...parts]))
+    .digest("hex");
+}
+
+export function articleReviewVersion(account: string, draft: ArticleDraft) {
+  return digestVersion(
+    account,
+    "article",
+    draft.draftId,
+    draft.source,
+    draft.title,
+    draft.html,
+    draft.text,
+    draft.format,
+    draft.tableOfContents,
+    draft.columnIds,
+    draft.referenceVersion,
+    draft.mentionBindings,
+    draft.seriesLabel,
+  );
+}
+
+function readOptional<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+function jsonFiles(directory: string, accepts: RegExp) {
+  try {
+    return fs
+      .readdirSync(directory)
+      .filter((file) => file.endsWith(".json") && accepts.test(file.slice(0, -5)));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return [];
+  }
+}
+
+export function publicReviews(options: Options) {
+  const jobsDir = path.join(options.home, "public-reviews");
+  const digestsDir = path.join(options.home, "digests");
+  function snapshot() {
+    const state = options.readState();
+    const revisions =
+      readOptional<{ revisions?: Record<string, RevisionRecord> }>(
+        path.join(options.home, "sync-state.json"),
+      )?.revisions ?? {};
+    const digests = jsonFiles(digestsDir, dayPattern)
+      .map((file) => readOptional<DigestRecord>(path.join(digestsDir, file)))
+      .filter((row) => row?.account === options.accountId);
+    const jobs = jsonFiles(jobsDir, versionPattern)
+      .map((file) => readOptional<Job>(path.join(jobsDir, file)))
+      .filter((row) => row !== undefined);
+    const pending: Review[] = [];
+    if (options.articles)
+      for (const draft of state.drafts ?? []) {
+        const id = draft.draftId;
+        const target = draft.source.remId;
+        const latest = state.reviews
+          ?.filter((r) => r.sourceRemId === target)
+          .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0];
+        if (
+          !id ||
+          !platformId.test(id) ||
+          !/^[\w-]+$/u.test(target) ||
+          draft.status !== "ready" ||
+          draft.reviewMode !== "automatic" ||
+          !eligibleArticleSource(draft.source) ||
+          latest?.status !== "approved" ||
+          latest.draftId !== id ||
+          latest.fingerprint !== draft.source.fingerprint ||
+          state.receipts.some((r) => r.source.remId === target || r.articleId === id) ||
+          state.syncFeedback?.articles.some(
+            (r) => r.sourceRemId === target && r.status === "blocked",
+          )
+        )
+          continue;
+        pending.push({
+          kind: "article",
+          target,
+          draftId: id,
+          title: draft.title,
+          revision: articleReviewVersion(options.accountId, draft),
+        });
+      }
+    if (options.revisions)
+      for (const row of Object.values(revisions)) {
+        if (
+          row.stage !== "approved" ||
+          !platformId.test(row.articleId) ||
+          !platformId.test(row.previewId) ||
+          !versionPattern.test(row.version)
+        )
+          continue;
+        pending.push({
+          kind: "revision",
+          target: row.articleId,
+          draftId: row.previewId,
+          title: row.prepared.title,
+          revision: digestVersion(
+            options.accountId,
+            "revision",
+            row.articleId,
+            row.previewId,
+            row.version,
+          ),
+          executorVersion: row.version,
+        });
+      }
+    if (options.digests)
+      for (const row of digests) {
+        if (
+          row?.stage !== "review" ||
+          !dayPattern.test(row.day) ||
+          !platformId.test(row.draftId) ||
+          !versionPattern.test(row.version)
+        )
+          continue;
+        pending.push({
+          kind: "digest",
+          target: row.day,
+          draftId: row.draftId,
+          title: row.title,
+          revision: digestVersion(options.accountId, "digest", row.day, row.draftId, row.version),
+          executorVersion: row.version,
+        });
+      }
+    return { pending, state, revisions, digests, jobs };
+  }
+
+  function published(job: Job, current: ReturnType<typeof snapshot>) {
+    if (job.kind === "digest") {
+      const row = current.digests.find((d) => d?.day === job.target);
+      return row?.stage === "published" &&
+        row.approvedVersion === job.executorVersion &&
+        row.pinId &&
+        platformId.test(row.pinId)
+        ? `https://www.zhihu.com/pin/${row.pinId}`
+        : undefined;
+    }
+    const id = job.kind === "revision" ? job.target : job.draftId;
+    if (job.kind === "revision") {
+      const row = current.revisions[id];
+      if (row?.stage !== "completed" || row.version !== job.executorVersion) return undefined;
+    }
+    const row = current.state.receipts.find(
+      (r) => r.articleId === id && (job.kind === "revision" || r.source.remId === job.target),
+    );
+    return row && ["verified", "archived"].includes(row.stage)
+      ? `https://zhuanlan.zhihu.com/p/${id}`
+      : undefined;
+  }
+
+  function list() {
+    const current = snapshot();
+    const label = { article: "知乎文章", revision: "知乎文章修订", digest: "知乎想法日报" };
+    const item = (review: Review) => ({
+      series: label[review.kind],
+      title: review.title,
+      url: `https://zhuanlan.zhihu.com/p/${review.draftId}/edit`,
+    });
+    return {
+      batches: current.pending
+        .filter(
+          (review) =>
+            !current.jobs.some(
+              (job) =>
+                (job.revision === review.revision && job.status !== "blocked") ||
+                (job.kind === review.kind &&
+                  job.target === review.target &&
+                  ["approved", "submitting", "uncertain"].includes(job.status)),
+            ),
+        )
+        .map((review) => ({
+          revision: review.revision,
+          items: [{ ...item(review), status: "draft" }],
+        })),
+      history: current.jobs
+        .sort((a, b) => b.approvedAt.localeCompare(a.approvedAt))
+        .slice(0, 50)
+        .map((job) => {
+          const url = published(job, current);
+          const status = url
+            ? "public"
+            : job.status === "submitting" && !fs.existsSync(path.join(options.home, "run.lock"))
+              ? "uncertain"
+              : job.status;
+          return { ...item(job), status, ...(url ? { url } : {}) };
+        }),
+    };
+  }
+
+  function save(job: Job) {
+    fs.mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
+    options.save(path.join(jobsDir, `${job.revision}.json`), job);
+  }
+
+  function approve(version: string) {
+    if (!versionPattern.test(version)) return null;
+    if (snapshot().jobs.some((job) => job.revision === version && job.status !== "blocked"))
+      return list();
+    if (!list().batches.some((batch) => batch.revision === version)) return null;
+    const review = snapshot().pending.find((row) => row.revision === version);
+    if (!review) return null;
+    save({ ...review, status: "approved", approvedAt: new Date().toISOString() });
+    return list();
+  }
+
+  async function tick() {
+    const current = snapshot();
+    const enabled = {
+      article: options.articles,
+      revision: options.revisions,
+      digest: options.digests,
+    };
+    const job = current.jobs
+      .sort((a, b) => a.approvedAt.localeCompare(b.approvedAt))
+      .find((row) => row.status === "approved" && enabled[row.kind]);
+    if (!job) return;
+    if (!current.pending.some((review) => review.revision === job.revision)) {
+      save({ ...job, status: "blocked" });
+      return;
+    }
+    save({ ...job, status: "submitting" });
+    try {
+      const command = {
+        article: "publish-now",
+        revision: "publish-revision",
+        digest: "publish-digest",
+      }[job.kind];
+      await options.execute(command, job.target, job.executorVersion ?? job.revision);
+    } catch (error) {
+      const actual = snapshot();
+      const hasIntent =
+        job.kind === "article"
+          ? actual.state.receipts.some(
+              (row) => row.source.remId === job.target || row.articleId === job.draftId,
+            )
+          : job.kind === "digest"
+            ? actual.digests.some(
+                (row) => row?.day === job.target && row.approvedVersion === job.executorVersion,
+              )
+            : ["submitting", "published", "completed"].includes(
+                actual.revisions[job.target]?.stage ?? "",
+              );
+      save({
+        ...job,
+        status: published(job, actual) ? "public" : hasIntent ? "uncertain" : "blocked",
+      });
+      throw error;
+    }
+    save({ ...job, status: published(job, snapshot()) ? "public" : "uncertain" });
+  }
+  return { list, approve, tick };
+}
