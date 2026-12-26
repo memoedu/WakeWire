@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ArticleDraft, ArticleState } from "./remnote-zhihu.js";
-import { eligibleArticleSource } from "./remnote-zhihu.js";
+import { eligibleArticleSource, nestedPublicationWaiting } from "./remnote-zhihu.js";
 
 type Kind = "article" | "revision" | "digest";
 type Status = "approved" | "submitting" | "public" | "uncertain" | "blocked";
@@ -13,12 +13,14 @@ type Review = {
   title: string;
   revision: string;
   executorVersion?: string;
+  waitingReason?: string;
 };
 type Job = Review & { status: Status; approvedAt: string };
 type RevisionRecord = {
   articleId: string;
   previewId: string;
-  prepared: { title: string };
+  prepared: { title: string; nestedLinksReady?: boolean };
+  source?: ArticleDraft["source"];
   stage: string;
   version: string;
 };
@@ -76,6 +78,7 @@ export function articleReviewVersion(account: string, draft: ArticleDraft) {
     draft.referenceVersion,
     draft.mentionBindings,
     draft.seriesLabel,
+    ...(draft.nestedLinksReady === undefined ? [] : [draft.nestedLinksReady]),
   );
 }
 
@@ -146,6 +149,9 @@ export function publicReviews(options: Options) {
           draftId: id,
           title: draft.title,
           revision: articleReviewVersion(options.accountId, draft),
+          ...(nestedPublicationWaiting(draft.source, draft.nestedLinksReady)
+            ? { waitingReason: "等待子 Document 文章公开并刷新超链接。" }
+            : {}),
         });
       }
     if (options.revisions)
@@ -170,6 +176,9 @@ export function publicReviews(options: Options) {
             row.version,
           ),
           executorVersion: row.version,
+          ...(row.source && nestedPublicationWaiting(row.source, row.prepared.nestedLinksReady)
+            ? { waitingReason: "等待子 Document 文章公开并刷新超链接。" }
+            : {}),
         });
       }
     if (options.digests)
@@ -228,6 +237,7 @@ export function publicReviews(options: Options) {
     const refreshing = refresh?.status === "queued" || refresh?.status === "running";
     return {
       refresh: refresh ?? null,
+      ...(current.state.columnIssues?.length ? { columnIssues: current.state.columnIssues } : {}),
       batches: current.pending
         .filter(
           (review) => review.kind === "digest" || (!refreshing && refresh?.status !== "failed"),
@@ -244,6 +254,7 @@ export function publicReviews(options: Options) {
         )
         .map((review) => ({
           revision: review.revision,
+          ...(review.waitingReason ? { waitingReason: review.waitingReason } : {}),
           items: [{ ...item(review), status: "draft" }],
         })),
       history: current.jobs
@@ -272,7 +283,7 @@ export function publicReviews(options: Options) {
       return list();
     if (!list().batches.some((batch) => batch.revision === version)) return null;
     const review = snapshot().pending.find((row) => row.revision === version);
-    if (!review) return null;
+    if (!review || review.waitingReason) return null;
     save({ ...review, status: "approved", approvedAt: new Date().toISOString() });
     return list();
   }
@@ -335,7 +346,9 @@ export function publicReviews(options: Options) {
       .sort((a, b) => a.approvedAt.localeCompare(b.approvedAt))
       .find((row) => row.status === "approved" && enabled[row.kind]);
     if (!job) return;
-    if (!current.pending.some((review) => review.revision === job.revision)) {
+    if (
+      !current.pending.some((review) => review.revision === job.revision && !review.waitingReason)
+    ) {
       save({ ...job, status: "blocked" });
       return;
     }

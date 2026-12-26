@@ -170,7 +170,7 @@ it("retries a transient column search only after checking the same source librar
   try {
     await reader.connect("http://localhost/mcp", "kb");
     await reader.discoverColumns({ managedColumns: async () => [{ title: "Title", id: "one" }] });
-    expect(searches).toBe(2);
+    expect(searches).toBe(3);
     expect(statusReads).toBe(2);
     expect(reader.columnDocuments).toEqual([{ documentRemId: "valid", title: "Title", id: "one" }]);
   } finally {
@@ -178,6 +178,74 @@ it("retries a transient column search only after checking the same source librar
     connect.mockRestore();
   }
 });
+it("discovers every tagged column Document, creates missing names once, and resolves unknown creation by readback", async () => {
+  const reader = new ArticleRemNoteMcp();
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  const call = vi
+    .spyOn(Client.prototype, "callTool")
+    .mockImplementation(async ({ name, arguments: args }) => ({
+      content: [],
+      structuredContent:
+        name === "remnote_status"
+          ? { knowledgeBaseId: "kb" }
+          : {
+              results:
+                args?.query === "知乎专栏"
+                  ? [{ remId: "column-tag", title: "知乎专栏", remType: "concept" }]
+                  : [],
+            },
+    }));
+  const tag = { tagRemId: "column-tag", name: "知乎专栏" };
+  const taggedNodes: ArticleRem[] = [
+    { remId: "one", title: "%New", remType: "document", tags: [tag] },
+    { remId: "two", title: "Second", remType: "document", tags: [tag] },
+    { remId: "concept", title: "Other", remType: "concept", tags: [tag] },
+  ];
+  vi.spyOn(reader, "tagged").mockImplementation(async (_id, cursor) =>
+    cursor
+      ? { results: taggedNodes.slice(1) }
+      : { results: taggedNodes.slice(0, 1), hasMore: true, nextCursor: "next" },
+  );
+  vi.spyOn(reader, "read").mockImplementation(async (id) => {
+    const node = taggedNodes.find((item) => item.remId === id);
+    if (!node) throw Error("missing");
+    return node;
+  });
+  const state: ArticleState = { receipts: [] };
+  let managed: Array<{ id: string; title: string }> = [];
+  const createManagedColumn = vi.fn(async (title: string) => {
+    expect(state.columnCreations?.[title === "New" ? "one" : "two"]?.status).toBe("submitting");
+    if (title === "Second") throw Error("lost result");
+    managed = [{ id: "new-column", title }];
+    return managed;
+  });
+  const publisher = { managedColumns: async () => managed, createManagedColumn };
+  try {
+    await reader.connect("http://localhost/mcp", "kb");
+    await reader.discoverColumns(publisher, { state, save: vi.fn() });
+    expect(reader.columnDocuments).toEqual([
+      { id: "new-column", title: "New", documentRemId: "one" },
+    ]);
+    expect(reader.unmatchedColumnDocuments).toEqual(["two"]);
+    expect(state.columnCreations?.two?.status).toBe("submitting");
+    await reader.discoverColumns(publisher, { state, save: vi.fn() });
+    expect(createManagedColumn).toHaveBeenCalledTimes(2);
+    managed = [...managed, { id: "second-column", title: "Second" }];
+    await reader.discoverColumns(publisher, { state, save: vi.fn() });
+    expect(state.columnCreations?.two).toEqual({
+      title: "Second",
+      status: "verified",
+      columnId: "second-column",
+    });
+    expect(reader.unmatchedColumnDocuments).toEqual([]);
+    expect(reader.columnDocuments).toHaveLength(2);
+    expect(createManagedColumn).toHaveBeenCalledTimes(2);
+  } finally {
+    call.mockRestore();
+    connect.mockRestore();
+  }
+});
+
 it("runs the external tag workflow through a real MCP HTTP transport without moving the source", async () => {
   const nodes = new Map<string, ArticleRem>([
     ["doc", { remId: "doc", title: "Publication Document", remType: "document" }],

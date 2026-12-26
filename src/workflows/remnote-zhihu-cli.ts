@@ -74,6 +74,13 @@ const Config = z
     accountId: z.string().min(1),
     columnId: ColumnId.optional(),
     columnRouting: z.literal("tags").optional(),
+    columnBrowser: z
+      .object({
+        playwrightModule: z.string().refine(path.isAbsolute),
+        executablePath: z.string().refine(path.isAbsolute),
+        autoCreateTaggedColumns: z.boolean().optional(),
+      })
+      .optional(),
     seriesStartDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/u)
@@ -163,8 +170,13 @@ const ArticleRemSchema = z.object({
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
   secondary?: ArticleBinding;
   columnDocuments?: ColumnDocument[];
+  unmatchedColumnDocuments?: string[];
 
-  async discoverColumns(publisher: Pick<ZhihuPublisher, "managedColumns">): Promise<void> {
+  async discoverColumns(
+    publisher: Pick<ZhihuPublisher, "managedColumns"> &
+      Partial<Pick<ZhihuPublisher, "createManagedColumn">>,
+    creation?: { state: ArticleState; save: () => void },
+  ): Promise<void> {
     if (!this.boundKb) throw new Error("column discovery requires the bound knowledge base");
     const documents: ColumnDocument[] = [];
     const search = async (args: Record<string, unknown>) => {
@@ -186,7 +198,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         return this.call("remnote_search", args);
       }
     };
-    for (const column of await publisher.managedColumns()) {
+    const exact = async (title: string, documentOnly: boolean) => {
       const matches = new Set<string>();
       const cursors = new Set<string>();
       let cursor: string | undefined;
@@ -202,7 +214,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
           })
           .parse(
             await search({
-              query: column.title,
+              query: title,
               view: "full",
               contentMode: "none",
               limit: 150,
@@ -211,7 +223,11 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
           );
         if (page.truncated) throw new Error("column Document search incomplete");
         for (const node of page.results)
-          if (node.remType === "document" && columnDocumentTitle(node.title) === column.title)
+          if (
+            documentOnly
+              ? node.remType === "document" && columnDocumentTitle(node.title) === title
+              : node.title === title && node.remType !== "portal"
+          )
             matches.add(node.remId);
         if (!page.hasMore) break;
         if (!page.nextCursor || cursors.has(page.nextCursor) || cursors.size >= 100)
@@ -219,10 +235,85 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         cursor = page.nextCursor;
         cursors.add(cursor);
       } while (cursor);
+      return matches;
+    };
+    const taggedDocuments = new Map<string, string>();
+    const tagIds = await exact("知乎专栏", false);
+    if (tagIds.size > 1) throw Error("ambiguous 知乎专栏 tag");
+    const tagId = [...tagIds][0];
+    if (tagId) {
+      const cursors = new Set<string>();
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await this.tagged(tagId, cursor);
+        if (page.truncated) throw Error("column tag search incomplete");
+        for (const result of page.results) {
+          if (seen.has(result.remId) || seen.size >= 20000)
+            throw Error("invalid column tag results");
+          seen.add(result.remId);
+          const node = await this.read(result.remId);
+          if (!node.tags?.some((tag) => tag.tagRemId === tagId))
+            throw Error("column tag changed during discovery");
+          if (node.remType !== "document") continue;
+          const title = columnDocumentTitle(node.title);
+          if (taggedDocuments.has(title)) throw Error("ambiguous tagged column Document");
+          taggedDocuments.set(title, node.remId);
+        }
+        if (!page.hasMore) break;
+        if (!page.nextCursor || cursors.has(page.nextCursor) || cursors.size >= 100)
+          throw Error("invalid column tag cursor");
+        cursor = page.nextCursor;
+        cursors.add(cursor);
+      } while (cursor);
+    }
+    let managed = await publisher.managedColumns();
+    if (creation) {
+      creation.state.columnCreations ??= {};
+      const attempts = creation.state.columnCreations;
+      for (const [title, remId] of taggedDocuments) {
+        const existing = managed.find((column) => column.title === title);
+        const prior = attempts[remId];
+        if (existing) {
+          if (
+            prior &&
+            prior.title === title &&
+            (!prior.columnId || prior.columnId === existing.id)
+          ) {
+            attempts[remId] = { title, status: "verified", columnId: existing.id };
+            creation.save();
+          }
+          continue;
+        }
+        if (prior || !publisher.createManagedColumn) continue;
+        const fresh = await this.read(remId);
+        if (
+          fresh.remType !== "document" ||
+          columnDocumentTitle(fresh.title) !== title ||
+          !fresh.tags?.some((tag) => tag.tagRemId === tagId)
+        )
+          throw Error("column Document changed before creation");
+        attempts[remId] = { title, status: "submitting" };
+        creation.save();
+        try {
+          managed = await publisher.createManagedColumn(title);
+          const created = managed.find((column) => column.title === title);
+          if (!created) throw Error("column creation unconfirmed");
+          attempts[remId] = { title, status: "verified", columnId: created.id };
+          creation.save();
+        } catch {}
+      }
+    }
+    for (const column of managed) {
+      const tagged = taggedDocuments.get(column.title);
+      const matches = tagged ? new Set([tagged]) : await exact(column.title, true);
       if (matches.size > 1) throw new Error("ambiguous column Document");
       for (const documentRemId of matches) documents.push({ ...column, documentRemId });
     }
     this.columnDocuments = documents;
+    this.unmatchedColumnDocuments = [...taggedDocuments.values()].filter(
+      (id) => !documents.some((document) => document.documentRemId === id),
+    );
   }
   async dateTrash(): Promise<string> {
     if (!this.boundKb) throw Error("draft_date_requires_bound_library");
@@ -536,6 +627,67 @@ export class ZhihuPublisher implements ArticlePublisher {
       );
     });
   }
+  private async submitColumnForm(title: string) {
+    const browser = this.config.columnBrowser;
+    if (!browser) throw Error("column browser is not configured");
+    const script = fileURLToPath(
+      new URL("../../scripts/zhihu-column-browser.mjs", import.meta.url),
+    );
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, [script], {
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      let stdout = "";
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(Error("column creation form timed out"));
+      }, 90000);
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        stdout += chunk;
+        if (stdout.length > 10000) child.kill();
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        try {
+          const response = JSON.parse(stdout) as { ok?: boolean; submitted?: boolean };
+          if (code !== 0 || !response.ok || response.submitted !== true)
+            throw Error("column creation failed");
+          resolve();
+        } catch {
+          reject(Error("column creation form result unknown"));
+        }
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(
+        JSON.stringify({
+          browser,
+          snapshotPath: this.config.cookieSnapshot,
+          expectedAccountId: this.config.accountId,
+          title,
+        }),
+      );
+    });
+  }
+  async createManagedColumn(title: string) {
+    if (!this.config.columnBrowser?.autoCreateTaggedColumns)
+      throw Error("column creation disabled");
+    const before = await this.managedColumns();
+    if (before.some((column) => column.title === title)) return before;
+    try {
+      await this.submitColumnForm(title);
+    } catch {
+      // A lost form response must be settled by the managed-list read, never another click.
+    }
+    const managed = await this.managedColumns();
+    if (!managed.some((column) => column.title === title))
+      throw Error("column creation independent readback missing");
+    return managed;
+  }
   async managedColumns() {
     return z
       .array(z.object({ id: ColumnId, title: z.string().min(1) }))
@@ -554,6 +706,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     format: string;
     hierarchyMode?: string;
     referenceVersion?: string;
+    nestedLinksReady?: boolean;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
   }> {
@@ -580,6 +733,9 @@ export class ZhihuPublisher implements ArticlePublisher {
     return Object.assign(
       result,
       projection.referenceVersion ? { referenceVersion: projection.referenceVersion } : {},
+      projection.nestedLinksReady === undefined
+        ? {}
+        : { nestedLinksReady: projection.nestedLinksReady },
     );
   }
   check(): Promise<{ id: string; name: string; urlToken: string; columnId?: string }> {
@@ -1025,7 +1181,17 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
     if (!remnoteConnected) {
       await remnote.connect(config.mcpUrl, config.knowledgeBaseId);
       remnoteConnected = true;
-      if (config.unified) await remnote.discoverColumns(new ZhihuPublisher(config));
+      if (config.unified) {
+        const discovery = new ZhihuPublisher(config);
+        const creation =
+          action === "audit" && config.columnBrowser?.autoCreateTaggedColumns && activeState
+            ? {
+                state: activeState,
+                save: () => atomicJson(path.join(home, "state.json"), activeState),
+              }
+            : undefined;
+        await remnote.discoverColumns(discovery, creation);
+      }
     }
     return remnote;
   };
@@ -1244,6 +1410,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       config.documentRemId,
       config.publishedTagRemId,
       config.aiGeneratedTagRemId,
+      readState(path.join(home, "state.json")),
     );
     const result: Record<string, unknown> = {
       ready: true,
@@ -1256,6 +1423,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         ? { tagged: scan.taggedCount, taggedAwaitingMarker: scan.taggedAwaitingMarker }
         : {}),
       blocked: scan.blocked.length,
+      unmatchedColumnDocuments: remnote.unmatchedColumnDocuments?.length ?? 0,
       published: 0,
       moved: 0,
     };

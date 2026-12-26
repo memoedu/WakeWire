@@ -62,6 +62,26 @@ Windows Bridge 调用 `public-reviews <配置> list|refresh|approve|tick [摘要
 
 工作台的「读取并更新草稿」通过 `public-reviews <配置> refresh` 登记一次审核任务，复用同一个运行锁和后台 tick 执行原 audit。任务状态由 `list` 回读，刷新期间暂停文章与修订审批；完成后展示最新的版本摘要。审核使用既有知乎草稿 ID 在账号、内容与格式回读通过后覆盖上次工作流版本。作者手工编辑、未知创建结果及不合资格来源沿用原保护。刷新自身无需作者公开授权，原发布执行器仍需逐版本批准。失败或中断后可再次点击刷新。
 
+## 专栏 Document 自动发现与创建
+
+每次审核重新读取「知乎专栏」Tag 的全部 Document，按规范化标题匹配当前账号可管理的同名知乎专栏。已有同名专栏绑定优先使用被显式标记的 Document；其他已管理专栏继续按原有标题匹配。被标记的 Document 若缺少同名专栏，且本机配置启用了以下作者端入口，审核会使用知乎正常网页的「新建专栏」表单创建名称和一句话介绍均为 Document 标题的普通专栏。无需填写封面。只有审核阶段允许创建。提交前在工作流账本保存 Document、名称和意图；结果未知时下次审核只核对已有专栏，避免重复创建。创建请求由作者端提交，原专栏查询接口独立核对同名专栏 ID 和管理权限后才进入文章路由。创建失败或同名绑定待核对时，工作台显示专栏待处理。
+
+```json
+{
+  "columnBrowser": {
+    "playwrightModule": "D:/Projects/DecisionWorkbench/node_modules/playwright",
+    "executablePath": "C:/Users/<windows-user>/AppData/Local/Google/Chrome/Application/chrome.exe",
+    "autoCreateTaggedColumns": true
+  }
+}
+```
+
+此设置沿用已有 CookieSync 快照及本机浏览器，核对同一作者账号。临时浏览器任务结束即关闭。
+
+## 嵌套 Document
+
+当一个 Document 被选为文章时，其任意深度下的 Document 独立送审，继承最近母文章的全部专栏归属。未另行标记的子 Document 继承母文章的正式稿或 %% 草稿属性，若子 Document 已明确标记则沿用子标记。父文保留原层级中的标题位置，不复制子文章正文。子文章尚未公开时预览显示待发布文字，父文暂缓公开审批；子文章公开并独立核验后，再读取并更新父文草稿，原位置呈现普通文字超链接，且保持原知乎草稿 ID。该层级链接不进入独立卡片转换。已公开母文章下面新增的 Document 同样纳入选稿，母文变化经过原修订审批入口。通过知乎编辑父文衍生链接的反向同步需要人工审核，以保护真实 Document 结构。
+
 ## 文章间的引用
 
 原生引用按目标 Rem ID 查询同一工作流的回执。标题仅用来展示，不按标题猜文章 ID。送审与公开复核共用同一转换逻辑，RemNote 的原生引用和层级保留在来源快照中。

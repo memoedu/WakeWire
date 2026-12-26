@@ -39,8 +39,9 @@ export async function auditControlled(o){
  const reports=[];
  const readOnly=read=>retrySyncRead(read,o.readPause);
  const report=(id,title,status,issue,draftId)=>reports.push({articleId:id,sourceRemId:entries.find(e=>e.id===id)?.source.remId,title,status,issues:issue?[issue]:[],publicationSlot:slot,...(draftId?{editorUrl:`https://zhuanlan.zhihu.com/p/${draftId}/edit`}:{}),url:`https://zhuanlan.zhihu.com/p/${id}`});
- const scan=await readOnly(()=>scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId));
- const eligible=new Set(scan.sources.map(s=>s.remId));
+ const scan=await readOnly(()=>scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId,state));
+ const plannedSources=new Map(scan.sources.map(s=>[s.remId,s]));
+ const eligible=new Set(plannedSources.keys());
  const promotions=new Map(scan.promotions.map(s=>[s.remId,s]));
  const completed=new Set(state.receipts.map(r=>r.source.remId));
  const entries=[...state.receipts.filter(r=>!r.legacyArchived&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
@@ -107,15 +108,19 @@ export async function auditControlled(o){
     baselineArticle={id:item.id,title:prepared.title,content:prepared.html,author:{id:cfg.accountId},state:'draft'};
     base.articleBaseline=baselineArticle;o.saveSync();
    }
-   let source=linksOnly?item.source:promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true));
+   const planned=plannedSources.get(item.source.remId);
+   const draftMode=planned?.nestedParentRemId?isPublicationDraft(planned):undefined;
+   let source=linksOnly?item.source:promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
    checkRoot(source);
-   if(item.source.tagTrigger&&!promotion)source.tagTrigger=item.source.tagTrigger;
-   if(item.source.columnParent&&!promotion)source.columnParent=item.source.columnParent;
-   if(item.source.columnTargets&&!promotion)source.columnTargets=item.source.columnTargets;
-   if(item.source.archiveBinding)source.archiveBinding=item.source.archiveBinding;
+   const route=!item.published&&planned?planned:item.source;
+   if(route.tagTrigger&&!promotion)source.tagTrigger=route.tagTrigger;
+   if(route.columnParent&&!promotion)source.columnParent=route.columnParent;
+   if(route.columnTargets&&!promotion)source.columnTargets=route.columnTargets;
+   if(route.archiveBinding)source.archiveBinding=route.archiveBinding;
+   if(route.nestedParentRemId)source.nestedParentRemId=route.nestedParentRemId;
    if(promotion||linksOnly){
     await publisher.syncModel('assert-published',{before:baselineArticle,article:remote});
     assert(atom(await publisher.syncModel('view',{article:remote}),item.receipt),'sync_baseline_cloud_changed');
@@ -143,13 +148,14 @@ export async function auditControlled(o){
     const bundle=o.bundle(item.id);
     sync.operations[item.id]={stage:'pulling',bundle,sourceBefore:source,remote,decision:decision.direction};o.saveSync();
     await o.apply(decision.pullPlan,bundle);
-    const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
+    const fresh=await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true,source.nestedParentRemId?isPublicationDraft(source):undefined);
     checkRoot(fresh);
     if(source.draftCompletedOn)fresh.draftCompletedOn=source.draftCompletedOn;
     if(source.columnParent)fresh.columnParent=source.columnParent;
     if(source.columnTargets)fresh.columnTargets=source.columnTargets;
     if(source.archiveBinding)fresh.archiveBinding=source.archiveBinding;
     if(source.tagTrigger)fresh.tagTrigger=source.tagTrigger;
+    if(source.nestedParentRemId)fresh.nestedParentRemId=source.nestedParentRemId;
     assert(source.nodes.every(n=>fresh.nodes.some(f=>f.remId===n.remId)),'sync_original_identity_lost');
     if(decision.direction==='remote')await publisher.syncModel('verify',{draftCompletedOn,source:fresh,before:source,article:remote});
     else{
@@ -174,6 +180,7 @@ export async function auditControlled(o){
      const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined,source.draftCompletedOn);
      assert(atom(cloud,prepared),'sync_remote_projection_requires_review');
      if(!prepared.referenceVersion)delete item.draft.referenceVersion;
+     if(prepared.nestedLinksReady===undefined)delete item.draft.nestedLinksReady;
      Object.assign(item.draft,prepared,{source,status:'review',reviewMode:'automatic',seriesLabel:meta.seriesLabel??undefined});
      sync.drafts[source.remId]={...value,cloudBaseline:cloud,seriesLabel:meta.seriesLabel};o.saveState();
     }
@@ -187,7 +194,7 @@ export async function auditControlled(o){
     o.saveSync();report(item.id,title,'unchanged');continue;
    }
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
-   const fresh=linksOnly?source:await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true);
+   const fresh=linksOnly?source:await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true,source.nestedParentRemId?isPublicationDraft(source):undefined);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
    checkRoot(fresh);
    if(promotion)assert(fresh.nodes[0].title===source.nodes[0].title,'sync_source_changed_during_review');
@@ -197,6 +204,7 @@ export async function auditControlled(o){
     sync.operations[item.id]={stage:'draft-writing',source,prepared};o.saveSync();
     const saved=await publisher.writeDraft(item.id,prepared.title,prepared.html,cloud);assert(atom(saved,prepared),'sync_draft_readback_mismatch');
     if(!prepared.referenceVersion)delete item.draft.referenceVersion;
+    if(prepared.nestedLinksReady===undefined)delete item.draft.nestedLinksReady;
     Object.assign(item.draft,prepared,{source,seriesLabel:meta.seriesLabel??undefined,status:'review',reviewMode:'automatic'});o.saveState();
     const raw=await publisher.syncModel('read-article',{id:item.id,draft:true});
     sync.drafts[source.remId]={referenceVersion:prepared.referenceVersion,draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:saved,seriesLabel:meta.seriesLabel};
@@ -307,6 +315,7 @@ export async function publishControlled(o){
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    if(revision.promotion)assert(revision.source.nodes[0]?.remType==='document'&&revision.source.nodes[0]?.remId===revision.source.remId,'sync_document_required');
    const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined,revision.source.draftCompletedOn);
+   if(revision.source.nodes[0]?.remType==="document"&&revision.source.nodes.some(node=>node.depth>0&&node.remType==="document"&&(!node.nestedDocumentRef||revision.prepared.nestedLinksReady!==true||frozen.nestedLinksReady!==true)))throw Error("sync_nested_document_links_pending");
    assert(atom(frozen,revision.prepared)&&frozen.referenceVersion===revision.prepared.referenceVersion,'sync_revision_frozen_changed');
    const preview=await publisher.readDraft(revision.previewId);assert(atom(preview,revision.preview),'sync_revision_preview_edited');
    const current=await publisher.syncModel('read-article',{id:revision.articleId});

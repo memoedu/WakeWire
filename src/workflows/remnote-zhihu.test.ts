@@ -651,15 +651,110 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.state.receipts[0]?.source.parentRemId).toBe("");
     expect(f.state.receipts[0]?.stage).toBe("archived");
   });
-  it("rejects nested marked tag sources rather than publishing either subtree twice", async () => {
+  it("splits nested marked tag sources into independent articles without duplicate body content", async () => {
     const f = taggedFixture();
     const child = f.nodes.get("external-body") as ArticleRem;
     child.title = "%Nested title";
     child.remType = "document";
     child.tags = [{ tagRemId: "doc", name: "Article Source" }];
     const scan = await scanArticles(f.remnote, "doc", "published");
-    expect(scan.sources).toHaveLength(0);
-    expect(scan.blocked.sort()).toEqual(["external", "external-body"]);
+    expect(scan.blocked).toEqual([]);
+    expect(scan.sources.map((source) => source.remId)).toEqual(["external", "external-body"]);
+    expect(scan.sources[0]?.nodes.at(-1)).toMatchObject({
+      remId: "external-body",
+      nestedDocumentRef: true,
+    });
+    expect(scan.sources[1]).toMatchObject({ nestedParentRemId: "external" });
+  });
+  it("splits recursive Documents at their actual depth and inherits the parent column", async () => {
+    const f = taggedFixture();
+    f.remnote.columnDocuments = [{ documentRemId: "doc", id: "column", title: "Article Source" }];
+    (f.nodes.get("one") as ArticleRem).title = "%first";
+    f.nodes.set("nested", {
+      remId: "nested",
+      title: "Child",
+      remType: "document",
+      parentRemId: "child",
+    });
+    f.nodes.set("grandchild", {
+      remId: "grandchild",
+      title: "Grandchild",
+      remType: "document",
+      parentRemId: "nested",
+    });
+    f.nodes.set("private-body", {
+      remId: "private-body",
+      title: "Child-only body",
+      parentRemId: "grandchild",
+    });
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    const parent = scan.sources.find((source) => source.remId === "one") as NonNullable<
+      (typeof scan.sources)[number]
+    >;
+    const child = scan.sources.find((source) => source.remId === "nested") as NonNullable<
+      (typeof scan.sources)[number]
+    >;
+    const grandchild = scan.sources.find((source) => source.remId === "grandchild") as NonNullable<
+      (typeof scan.sources)[number]
+    >;
+    expect(parent.nodes.map((node) => node.remId)).toEqual(["one", "child", "nested"]);
+    expect(parent.nodes.at(-1)).toMatchObject({ nestedDocumentRef: true, depth: 2 });
+    expect(child.nodes.map((node) => node.remId)).toEqual(["nested", "grandchild"]);
+    expect(grandchild.nodes.map((node) => node.remId)).toEqual(["grandchild", "private-body"]);
+    expect(child.columnTargets).toEqual(parent.columnTargets);
+    expect(grandchild.columnTargets).toEqual(parent.columnTargets);
+    (f.nodes.get("nested") as ArticleRem).title = "%Child";
+    (f.nodes.get("private-body") as ArticleRem).title = "Changed child-only body";
+    expect((await snapshotArticle(f.remnote, "one")).fingerprint).toBe(parent.fingerprint);
+  });
+  it("inherits draft status for unmarked nested Documents while respecting explicit child markers", async () => {
+    const f = fixture();
+    (f.nodes.get("one") as ArticleRem).title = "%%first";
+    f.nodes.set("nested", {
+      remId: "nested",
+      title: "Child",
+      remType: "document",
+      parentRemId: "child",
+    });
+    f.nodes.set("formal", {
+      remId: "formal",
+      title: "%Formal child",
+      remType: "document",
+      parentRemId: "nested",
+    });
+    const scan = await scanArticles(f.remnote, "doc");
+    expect(scan.sources.find((s) => s.remId === "nested")?.nodes[0]?.publicationDraft).toBe(true);
+    expect(
+      scan.sources.find((s) => s.remId === "formal")?.nodes[0]?.publicationDraft,
+    ).toBeUndefined();
+  });
+  it("discovers new child Documents under an already verified, unmarked parent", async () => {
+    const f = fixture();
+    const source = await snapshotArticle(f.remnote, "one");
+    f.state.receipts.push({
+      source,
+      slot: "old",
+      title: "first",
+      html: "<p>detail</p>",
+      text: "detail",
+      format: "[]",
+      stage: "archived",
+      articleId: "123",
+      columnId: "col",
+    });
+    (f.nodes.get("one") as ArticleRem).title = "first";
+    f.nodes.set("nested", {
+      remId: "nested",
+      title: "Child",
+      remType: "document",
+      parentRemId: "child",
+    });
+    f.nodes.set("body", { remId: "body", title: "Separate child body", parentRemId: "nested" });
+    const scan = await scanArticles(f.remnote, "doc", undefined, undefined, f.state);
+    expect(scan.sources.find((s) => s.remId === "nested")).toMatchObject({
+      nestedParentRemId: "one",
+    });
+    expect(scan.sources.some((s) => s.remId === "one")).toBe(false);
   });
   it("rejects truncated tag search and repeated pagination cursors", async () => {
     const f = taggedFixture();
