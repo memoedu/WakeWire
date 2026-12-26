@@ -1547,12 +1547,24 @@ describe("unified article queue", () => {
       remType: "text",
       parentRemId: "third",
     });
+    f.nodes.set("ignored", {
+      remId: "ignored",
+      title: "%%%Excluded",
+      remType: "document",
+      parentRemId: "third",
+    });
+    f.nodes.set("ignored-body", {
+      remId: "ignored-body",
+      title: "Excluded body",
+      parentRemId: "ignored",
+    });
     expect(await expandColumnPublicationMarkers(f.remnote, f.state)).toBe(2);
     expect(f.nodes.get("third")?.title).toBe("Third");
     expect(f.nodes.get("root-a")?.title).toBe("%A");
     expect(f.nodes.get("root-b")?.title).toBe("%B");
     expect(f.nodes.get("already")?.title).toBe("Previously published");
     expect(f.nodes.get("leaf")?.title).toBe("Plain leaf");
+    expect(f.nodes.get("ignored")?.title).toBe("%%%Excluded");
     const scan = await scanArticles(f.remnote, "doc", "published");
     expect(
       scan.sources

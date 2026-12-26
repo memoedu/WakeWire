@@ -771,7 +771,12 @@ export async function expandColumnPublicationMarkers(
         if (child.unreadableMarkedRoot) throw new Error("column publication root is unreadable");
         const root = await remnote.read(child.remId);
         if (root.parentRemId !== parent.remId) throw new Error("column publication root moved");
-        if (hasTag(root, tags[0]?.remId) || articleMarker(root.title)) continue;
+        if (
+          hasTag(root, tags[0]?.remId) ||
+          articleMarker(root.title) ||
+          /^\s*(?:\*\*|__|~~|\*|_)*%{3,}/u.test(root.title)
+        )
+          continue;
         if (root.tags?.some((tag) => tag.name === "已发布"))
           throw new Error("column publication root has an unbound published tag");
         if (root.remType !== "document" && !columnRootType(root.remType)) {
@@ -832,7 +837,8 @@ export async function expandColumnPublicationMarkers(
     if (
       cleared.title !== column.title ||
       cleared.remType !== "document" ||
-      cleared.parentRemId !== parent.parentRemId
+      cleared.parentRemId !== parent.parentRemId ||
+      !(parent.tags ?? []).every((tag) => hasTag(cleared, tag.tagRemId))
     )
       throw new Error("column publication container marker readback mismatch");
   }
@@ -1224,6 +1230,8 @@ export async function archiveArticle(
   const external = source.tagTrigger;
   if (external && external.triggerTagRemId !== documentRemId)
     throw new Error("external tag route changed");
+  if (external && !external.publishedTagRemId && !parent && !boundPublishedTag)
+    throw new Error("unbound external archive");
   if (
     external?.publishedTagRemId &&
     boundPublishedTag &&
@@ -1257,7 +1265,7 @@ export async function archiveArticle(
     !hasTag(root, publishedTagRemId)
   )
     throw new Error("external trigger removed before completion");
-  const otherTags = (original.tags ?? []).filter(
+  const otherTags = [...(original.tags ?? []), ...(root.tags ?? [])].filter(
     (tag) => ![external?.triggerTagRemId, publishedTagRemId].includes(tag.tagRemId),
   );
   const verified = (snapshot: ArticleSource) =>
