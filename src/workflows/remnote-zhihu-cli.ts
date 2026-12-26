@@ -883,17 +883,24 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       digests: config.unified.digestEnabled,
       readState: () => readState(path.join(home, "state.json")),
       save: atomicJson,
+      refresh: async () => {
+        await main(["audit", configFile], true);
+        return z
+          .object({ reviewed: z.number(), approved: z.number(), blocked: z.number() })
+          .parse(JSON.parse(fs.readFileSync(path.join(home, "last-run.json"), "utf8")));
+      },
       execute: (command, target, version) => main([command, configFile, target, version], true),
     });
     if (sourceRemId === "list") {
       console.log(JSON.stringify(review.list()));
       return;
     }
-    if (sourceRemId !== "approve" && sourceRemId !== "tick")
+    if (sourceRemId !== "approve" && sourceRemId !== "tick" && sourceRemId !== "refresh")
       throw Error("invalid_public_reviews_action");
     const release = lock(path.join(home, "run.lock"));
     try {
       if (sourceRemId === "approve") console.log(JSON.stringify(review.approve(articleId ?? "")));
+      else if (sourceRemId === "refresh") console.log(JSON.stringify(review.requestRefresh()));
       else await review.tick();
     } finally {
       release();

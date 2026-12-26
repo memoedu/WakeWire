@@ -47,6 +47,7 @@ function fixture() {
   };
   const execute = vi.fn(async (_command: string, _target: string, _version: string) => {});
   const write = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value));
+  const refresh = vi.fn(async () => ({ reviewed: 1, approved: 1, blocked: 0 }));
   const queue = publicReviews({
     home,
     accountId: "author",
@@ -56,6 +57,7 @@ function fixture() {
     readState: () => state,
     save: write,
     execute,
+    refresh,
   });
   const version = () => queue.list().batches[0]?.revision ?? "";
   const receipt = (stage: ArticleReceipt["stage"]) =>
@@ -70,7 +72,7 @@ function fixture() {
       format: draft.format,
       columnId: "",
     }) satisfies ArticleReceipt;
-  return { home, queue, execute, version, write, draft, state, receipt };
+  return { home, queue, execute, refresh, version, write, draft, state, receipt };
 }
 
 it("lists only the eligible version, records one approval and reads back the original article id", async () => {
@@ -158,4 +160,42 @@ it("passes the original article and day bindings through the existing revision a
     ["publish-revision", "33", revisionVersion],
     ["publish-digest", "2026-12-21", digestVersion],
   ]);
+});
+
+it("queues a draft-only refresh, replaces the version, and rejects old approval", async () => {
+  const f = fixture();
+  const old = f.version();
+  expect(f.queue.requestRefresh()).toMatchObject({ refresh: { status: "queued" }, batches: [] });
+  expect(f.queue.requestRefresh()?.refresh?.status).toBe("queued");
+  expect(f.queue.approve(old)).toBeNull();
+  f.refresh.mockImplementationOnce(async () => {
+    expect(f.queue.list().refresh?.status).toBe("running");
+    f.draft.title = "Updated";
+    f.draft.html = "<p>Updated</p>";
+    return { reviewed: 1, approved: 1, blocked: 0 };
+  });
+  await f.queue.tick();
+  expect(f.queue.list()).toMatchObject({
+    refresh: { status: "completed" },
+    batches: [{ items: [{ title: "Updated", url: "https://zhuanlan.zhihu.com/p/11/edit" }] }],
+  });
+  expect(f.version()).not.toBe(old);
+  expect(f.queue.approve(old)).toBeNull();
+  expect(f.execute).not.toHaveBeenCalled();
+  await f.queue.tick();
+  expect(f.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("keeps failed refreshes out of approval until a new refresh succeeds", async () => {
+  const f = fixture();
+  const old = f.version();
+  f.queue.requestRefresh();
+  f.refresh.mockRejectedValueOnce(Error("source unavailable"));
+  await expect(f.queue.tick()).rejects.toThrow("source unavailable");
+  expect(f.queue.list()).toMatchObject({ refresh: { status: "failed" }, batches: [] });
+  expect(f.queue.approve(old)).toBeNull();
+  f.queue.requestRefresh();
+  await f.queue.tick();
+  expect(f.queue.list().refresh?.status).toBe("completed");
+  expect(f.queue.approve(old)).not.toBeNull();
 });
