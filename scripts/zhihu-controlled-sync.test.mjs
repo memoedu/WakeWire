@@ -198,11 +198,36 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(await publishControlled(o)).toMatchObject({updated:1,promotionSlotConsumed:true});
   expect(receipt).toMatchObject({articleId:'123',title:'Original title',stage:'verified',promotionSlot:o.slot});
   expect(o.nodes.get('root').parentRemId).toBe('writing');
-  o.reader.move=async(id,parent,expected)=>{expect(o.nodes.get(id).parentRemId).toBe(expected);o.nodes.get(id).parentRemId=parent;};
+  o.reader.move=async()=>{throw Error('published source must stay in place');};
+  o.reader.updateTags=async(id,add,remove)=>{const root=o.nodes.get(id);root.tags=(root.tags??[]).filter(tag=>!remove.includes(tag.tagRemId));for(const tagRemId of add)root.tags.push({tagRemId,name:o.nodes.get(tagRemId).title});};
   o.reader.updateTitle=async(id,title)=>{o.nodes.get(id).title=title;};
   await runtime.archiveArticle(o.reader,'doc',receipt);
-  expect(o.nodes.get('root')).toMatchObject({title:'Original title',parentRemId:'done'});
+  expect(o.nodes.get('root')).toMatchObject({title:'Original title',parentRemId:'writing',tags:[{tagRemId:'done',name:'已发布'}]});
   expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(1);
+ });
+ it('promotes an external draft from its published tag and original receipt without restoring its trigger or moving it',async()=>{
+  const o=await fixture(),receipt=o.state.receipts[0];
+  o.cfg.publishedTagRemId='done';
+  o.reader.tagged=async()=>({results:[]});
+  o.reader.updateTags=async(id,add,remove)=>{const root=o.nodes.get(id);root.tags=(root.tags??[]).filter(tag=>!remove.includes(tag.tagRemId));for(const tagRemId of add)root.tags.push({tagRemId,name:o.nodes.get(tagRemId).title});};
+  o.reader.updateTitle=async(id,title)=>{o.nodes.get(id).title=title;};
+  o.reader.move=async()=>{throw Error('published source must stay in place');};
+  o.nodes.set('external',{remId:'external',title:'Independent location',remType:'document'});
+  Object.assign(o.nodes.get('root'),{parentRemId:'external',tags:[{tagRemId:'done',name:'已发布'}]});
+  receipt.source.parentRemId='external';
+  receipt.source.tagTrigger={triggerTagRemId:'doc',publishedTagRemId:'done'};
+  receipt.source.nodes[0].publicationDraft=true;
+  receipt.title+=' (draft)';o.remote.title=receipt.title;
+  o.sync.articles['123'].publishedSnapshot.title=receipt.title;
+  const model=o.publisher.syncModel;
+  o.publisher.syncModel=async(action,args)=>action==='view'?{...await model(action,args),title:args.article.title}:model(action,args);
+  expect((await auditControlled(o)).revisions).toBe(0);
+  o.nodes.get('root').title='%Original title';
+  expect(await auditControlled(o)).toMatchObject({revisions:1,issues:0});
+  expect(o.sync.revisions['123'].source.tagTrigger).toEqual(receipt.source.tagTrigger);
+  expect(await publishControlled(o)).toMatchObject({updated:1,promotionSlotConsumed:true});
+  await runtime.archiveArticle(o.reader,'doc',receipt,'done');
+  expect(o.nodes.get('root')).toMatchObject({parentRemId:'external',title:'Original title',tags:[{tagRemId:'done',name:'已发布'}]});
  });
  it.each([[],['col','secondary']].map(ids=>({ids})))('keeps the article queue column set $ids during revision',async({ids})=>{
   const o=await fixture();delete o.cfg.columnId;

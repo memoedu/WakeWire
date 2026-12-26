@@ -33,7 +33,7 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion)])).digest('hex');
 }
 export async function auditControlled(o){
- const {applyDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
@@ -55,9 +55,31 @@ export async function auditControlled(o){
     throw Error(pending.issue??'sync_unknown_revision_result');
    }
    const waitingForFinal=item.published&&isPublicationDraft(item.source);
-   const promotion=waitingForFinal&&item.receipt.stage==='archived'?promotions.get(item.source.remId):undefined;
+   let promotion=waitingForFinal&&item.receipt.stage==='archived'?promotions.get(item.source.remId):undefined;
+   // External public drafts now remain in place with their verified published tag.
+   // Their trigger tag has been removed, so find promotion by the original receipt.
+   if(waitingForFinal&&item.receipt.stage==='archived'&&!promotion&&item.source.tagTrigger){
+    const trigger=item.source.tagTrigger;
+    const candidate=await readOnly(()=>snapshotArticle(reader,item.source.remId,true,cfg.aiGeneratedTagRemId,true));
+    const root=candidate.nodes[0];
+    if(root.remType==='document'&&articleMarker(root.title)==='%'){
+     assert(candidate.parentRemId===item.source.parentRemId,'sync_promotion_source_moved');
+     const ids=(root.tags??[]).filter(tag=>trigger.publishedTagRemId?tag.tagRemId===trigger.publishedTagRemId:tag.name==='已发布').map(tag=>tag.tagRemId);
+     const matches=[];
+     for(const id of ids){
+      const tag=await readOnly(()=>reader.read(id));
+      if(tag.parentRemId===trigger.triggerTagRemId&&tag.title==='已发布'&&tag.remType!=='portal')matches.push(id);
+     }
+     assert(matches.length===1,'sync_promotion_published_tag_missing');
+     candidate.tagTrigger={...trigger,publishedTagRemId:matches[0]};
+     if(item.source.columnParent)candidate.columnParent=item.source.columnParent;
+     if(item.source.columnTargets)candidate.columnTargets=item.source.columnTargets;
+     if(item.source.archiveBinding)candidate.archiveBinding=item.source.archiveBinding;
+     promotion=candidate;
+    }
+   }
    // %% articles remain public drafts. Re-render only the original frozen body
-   // until an explicit promotion, never the author's ongoing work in 撰写中.
+   // until an explicit promotion, including drafts in the historical writing bucket.
    const linksOnly=waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion);
    if(waitingForFinal&&!promotion&&!linksOnly){
     if(pending?.stage==='approved'){pending.stage='cancelled';delete pending.issue;o.saveSync();}

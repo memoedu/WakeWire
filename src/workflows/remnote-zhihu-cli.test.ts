@@ -125,7 +125,7 @@ it("selects exact unique Document titles across MCP pages and rejects duplicates
         name === "remnote_status"
           ? { knowledgeBaseId: "kb" }
           : args?.cursor
-            ? { results: [{ remId: "valid", remType: "document", title: "Title" }] }
+            ? { results: [{ remId: "valid", remType: "document", title: "%Title" }] }
             : {
                 results: [
                   { remId: "other", remType: "document", title: "Title extra" },
@@ -143,6 +143,36 @@ it("selects exact unique Document titles across MCP pages and rejects duplicates
     expect(reader.columnDocuments).toEqual([{ documentRemId: "valid", id: "one", title: "Title" }]);
     duplicate = true;
     await expect(reader.discoverColumns(publisher)).rejects.toThrow("ambiguous");
+  } finally {
+    call.mockRestore();
+    connect.mockRestore();
+  }
+});
+it("retries a transient column search only after checking the same source library", async () => {
+  const reader = new ArticleRemNoteMcp();
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  let searches = 0;
+  let statusReads = 0;
+  const call = vi.spyOn(Client.prototype, "callTool").mockImplementation(async ({ name }) => {
+    if (name === "remnote_status") {
+      statusReads++;
+      return { content: [], structuredContent: { connected: true, knowledgeBaseId: "kb" } };
+    }
+    if (++searches === 1)
+      return { isError: true, content: [{ type: "text", text: "Error: Connection lost" }] };
+    return {
+      content: [],
+      structuredContent: {
+        results: [{ remId: "valid", remType: "document", title: "%Title" }],
+      },
+    };
+  });
+  try {
+    await reader.connect("http://localhost/mcp", "kb");
+    await reader.discoverColumns({ managedColumns: async () => [{ title: "Title", id: "one" }] });
+    expect(searches).toBe(2);
+    expect(statusReads).toBe(2);
+    expect(reader.columnDocuments).toEqual([{ documentRemId: "valid", title: "Title", id: "one" }]);
   } finally {
     call.mockRestore();
     connect.mockRestore();
