@@ -397,6 +397,18 @@ class AdapterTests(unittest.TestCase):
         self.assertIn('<p><strong>原文：</strong></p>', result["html"])
         self.assertIn('Compare <a href="https://example.org/reference"><strong>Reference title</strong></a> with the original argument.', result["html"])
 
+    def test_nested_document_is_a_plain_link_at_its_original_depth(self):
+        rows = [{"text": "Parent", "depth": 0}, {"text": "Section", "depth": 1},
+                {"text": "Child article", "depth": 2, "nestedDocumentRef": True,
+                 "richText": [{"type": "link", "url": "https://zhuanlan.zhihu.com/p/123",
+                               "children": [{"text": "Child article"}]}]},
+                {"text": "[Ordinary reference](https://example.org/ref)", "depth": 2}]
+        result = adapter.prepare(rows)
+        self.assertIn('<li><a href="https://zhuanlan.zhihu.com/p/123">Child article</a></li>', result["html"])
+        self.assertEqual(result["html"].count('data-draft-type="link-card"'), 1)
+        blocks = json.loads(result["format"])["blocks"]
+        self.assertEqual(next(b["depth"] for b in blocks if b.get("text") == "Childarticle"), 2)
+
     def test_bare_url_and_single_link_are_independent_references(self):
         for text in ("https://example.org/path?q=1&x=2", "资料：https://example.org/path", "[Standalone reference](https://example.org/path)"):
             with self.subTest(text=text):

@@ -199,3 +199,25 @@ it("keeps failed refreshes out of approval until a new refresh succeeds", async 
   expect(f.queue.list().refresh?.status).toBe("completed");
   expect(f.queue.approve(old)).not.toBeNull();
 });
+
+it("shows a parent draft while preventing approval until its nested links are verified", async () => {
+  const f = fixture();
+  f.draft.source.nodes.push({
+    remId: "child",
+    remType: "document",
+    title: "child",
+    text: "child",
+    depth: 1,
+    nestedDocumentRef: true,
+  });
+  f.draft.nestedLinksReady = false;
+  const pending = f.version();
+  expect(f.queue.list().batches[0]?.waitingReason).toContain("子 Document");
+  expect(f.queue.approve(pending)).toBeNull();
+  f.draft.nestedLinksReady = true;
+  expect(f.version()).not.toBe(pending);
+  expect(f.queue.approve(f.version())?.history[0]?.status).toBe("approved");
+  f.draft.nestedLinksReady = false;
+  await f.queue.tick();
+  expect(f.execute).not.toHaveBeenCalled();
+});

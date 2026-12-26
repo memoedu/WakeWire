@@ -58,6 +58,14 @@ describe("automatic initial draft time", () => {
 
   it("takes the latest supported timestamp and tolerates missing blocks", () => {
     const source = fixture();
+    source.nodes.push({
+      remId: "nested",
+      depth: 1,
+      title: "Separate nested article",
+      text: "Separate nested article",
+      nestedDocumentRef: true,
+      createdAt: now.getTime(),
+    });
     const recording = {
       recordingId: "recording",
       rootId: "other",

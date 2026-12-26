@@ -49,6 +49,7 @@ try{
    const article=articles.find(a=>String(a.id)===receipt.articleId);assert(article);
    const source=await snapshotArticle(reader,receipt.source.remId,Boolean(receipt.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    const baseline=sync.articles[receipt.articleId]?.sourceBaseline??receipt.source;
+   assert(![...source.nodes,...baseline.nodes].some(node=>node.nestedDocumentRef),'sync_nested_document_remote_edit_requires_review');
    if(receipt.source.draftCompletedOn)source.draftCompletedOn=receipt.source.draftCompletedOn;
    const plan=await helper({action:'plan',draftCompletedOn:source.draftCompletedOn,source,baseline,article});
    if(source.omittedRedRemIds||baseline.omittedRedRemIds)assert(plan.changes.every(row=>row.oldId&&!row.parentChanged),'sync_red_filter_structure_requires_review');
@@ -76,7 +77,7 @@ try{
   const bindings=read(values.bindings);assert(Array.isArray(bindings)&&bindings.length&&bindings.length<=20);
   assert(new Set(bindings.map(b=>b.sourceId)).size===bindings.length&&new Set(bindings.map(b=>b.draftId)).size===bindings.length);
   if(cfg.unified)await reader.discoverColumns(publisher);
-  const scan=await scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId);
+  const scan=await scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId,state);
   const stats=cfg.seriesStartDate?await publisher.seriesStats():null,clouds=[];let maxOrdinal=stats?Math.max(stats.publishedCount,stats.maxOrdinal):0;
   for(const binding of bindings){const cloud=await publisher.readDraft(binding.draftId);assert.equal(cloud.authorId,cfg.accountId);assert.equal(cloud.state,'draft');
    const text=JSON.parse(cloud.format).blocks.map(b=>b.text??'').join('\n');const found=/^第(\d+)篇\|day(\d+)$/mu.exec(text);if(found)maxOrdinal=Math.max(maxOrdinal,Number(found[1]));clouds.push({binding,cloud,existingOrdinal:found?Number(found[1]):undefined});}

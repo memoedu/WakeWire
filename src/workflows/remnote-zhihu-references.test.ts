@@ -90,3 +90,36 @@ describe("Zhihu reference rendering", () => {
     );
   });
 });
+
+it("projects a nested Document as a plain structural link only after public verification", async () => {
+  const rows: ArticleNode[] = [
+    {
+      remId: "child",
+      remType: "document",
+      title: "Child",
+      text: "Child",
+      depth: 2,
+      nestedDocumentRef: true,
+    },
+  ];
+  const state: ArticleState = { receipts: [] };
+  const waiting = await projectReferences(rows, state, "author", publicRead);
+  expect(waiting.nestedLinksReady).toBe(false);
+  expect(waiting.nodes[0]?.text).toBe("Child（待发布）");
+  state.receipts.push(receipt("child", "123"));
+  const ready = await projectReferences(rows, state, "author", publicRead);
+  expect(ready.nestedLinksReady).toBe(true);
+  expect(ready.nodes[0]).toMatchObject({
+    depth: 2,
+    nestedDocumentRef: true,
+    richText: [
+      {
+        type: "link",
+        url: "https://zhuanlan.zhihu.com/p/123",
+        children: [{ text: "Published 123" }],
+      },
+    ],
+  });
+  expect(ready.referenceVersion).not.toBe(waiting.referenceVersion);
+  expect(rows[0]?.text).toBe("Child");
+});

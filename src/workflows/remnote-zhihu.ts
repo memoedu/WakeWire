@@ -25,6 +25,7 @@ export interface ColumnDocument {
 export interface ArticleReader extends RemNoteReader {
   automaticDraftTime?: DraftTimeConfig | undefined;
   columnDocuments?: ColumnDocument[];
+  unmatchedColumnDocuments?: string[];
   secondary?: ArticleBinding | undefined;
   dateTrash?(): Promise<string>;
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
@@ -47,9 +48,11 @@ export interface ArticleNode extends ArticleRem {
   text: string;
   richText?: Array<Record<string, unknown>>;
   publicationDraft?: true;
+  nestedDocumentRef?: true;
 }
 export interface ArticleSource {
   draftCompletedOn?: string;
+  nestedParentRemId?: string;
   columnParent?: ColumnDocument;
   columnTargets?: ColumnDocument[];
   archiveBinding?: ArticleBinding;
@@ -93,6 +96,11 @@ export interface ArticleState {
   previousDrafts?: ArticleDraft[];
   reviews?: ArticleReview[];
   reviewFailure?: { at: string; issue: string };
+  columnIssues?: Array<{ title: string; reason: string }>;
+  columnCreations?: Record<
+    string,
+    { title: string; status: "submitting" | "verified"; columnId?: string }
+  >;
   syncFeedback?: {
     updatedAt: string;
     phase: string;
@@ -134,6 +142,7 @@ export interface CloudDraft {
   editorUrl: string;
 }
 export interface ArticleDraft {
+  nestedLinksReady?: boolean;
   referenceVersion?: string;
   source: ArticleSource;
   title: string;
@@ -232,6 +241,7 @@ export async function saveReviewDraft(options: {
     options.documentRemId,
     options.publishedTagRemId,
     options.aiGeneratedTagRemId,
+    state,
   );
   const source = scan.sources.find(
     (candidate) =>
@@ -303,6 +313,7 @@ export async function saveReviewDraft(options: {
     )
       throw new Error("cloud draft changed; author edits were preserved");
     if (!prepared.referenceVersion) delete draft.referenceVersion;
+    if (prepared.nestedLinksReady === undefined) delete draft.nestedLinksReady;
     Object.assign(draft, prepared, {
       source,
       status: "creating",
@@ -381,6 +392,7 @@ export interface ArticlePublisher {
     format: string;
     hierarchyMode?: string;
     referenceVersion?: string;
+    nestedLinksReady?: boolean;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
   }>;
@@ -458,6 +470,18 @@ export function columnDocumentTitle(title: string): string {
   return articleMarker(title) === "%" ? clearArticleMarker(title).trim() : title;
 }
 
+export function nestedPublicationWaiting(source: ArticleSource, ready?: boolean): boolean {
+  return (
+    source.nodes[0]?.remType === "document" &&
+    source.nodes.some(
+      (node) =>
+        node.depth > 0 &&
+        node.remType === "document" &&
+        (!node.nestedDocumentRef || ready !== true),
+    )
+  );
+}
+
 export function isPublicationDraft(source: ArticleSource): boolean {
   return source.nodes[0]?.publicationDraft === true;
 }
@@ -485,13 +509,14 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
       JSON.stringify(
         nodes.map((n, index) => [
           n.remId,
-          index === 0 ? clearArticleMarker(n.title) : n.title,
+          index === 0 || n.nestedDocumentRef ? clearArticleMarker(n.title) : n.title,
           n.text,
           n.depth,
           n.inlineRefs ?? [],
           n.media ?? [],
-          ...(aiGeneratedTagRemId ? [hasTag(n, aiGeneratedTagRemId)] : []),
-          ...(n.richText && index > 0 ? [n.richText] : []),
+          ...(aiGeneratedTagRemId ? [!n.nestedDocumentRef && hasTag(n, aiGeneratedTagRemId)] : []),
+          ...(n.richText && index > 0 && !n.nestedDocumentRef ? [n.richText] : []),
+          ...(n.nestedDocumentRef ? ["nested-document"] : []),
           ...(n.publicationDraft ? [true] : []),
         ]),
       ),
@@ -544,6 +569,7 @@ async function applyExplicitDraftDate(
     const last = source.nodes.findLast((n) => n.depth === 1);
     if (
       !last ||
+      last.remType === "document" ||
       last.parentRemId !== source.remId ||
       last.inlineRefs?.length ||
       (last.headline ?? last.title).trim() !== last.title.trim()
@@ -666,6 +692,7 @@ export async function snapshotArticle(
   aiGeneratedTagRemId?: string,
   nativeRichText = Boolean(remnote.richText),
   publicationDraft?: boolean,
+  splitNestedDocuments = true,
 ): Promise<ArticleSource> {
   const nodes: ArticleNode[] = [];
   const omittedRedRemIds: string[] = [];
@@ -684,15 +711,22 @@ export async function snapshotArticle(
     }
     if (node.remType === "portal" || node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title))
       throw new Error("article contains media or portal; manual handling required");
+    const nested =
+      splitNestedDocuments &&
+      depth > 0 &&
+      nodes[0]?.remType === "document" &&
+      node.remType === "document";
     nodes.push({
       ...node,
+      ...(nested ? { nestedDocumentRef: true } : {}),
       depth,
-      text: visible(node, depth === 0),
+      text: visible(node, depth === 0 || nested),
       ...(richText ? { richText } : {}),
       ...(depth === 0 && (publicationDraft ?? articleMarker(node.title) === "%%")
         ? { publicationDraft: true }
         : {}),
     });
+    if (nested) return;
     for (const child of await allChildren(remnote, id)) {
       if (child.parentRemId !== id) throw new Error("nonphysical child in article subtree");
       await visit(child.remId, depth + 1, id);
@@ -728,6 +762,9 @@ export async function sourceSnapshot(
     source.aiGeneratedTagRemId,
     Boolean(source.nativeRichText),
     isPublicationDraft(source),
+    !source.nodes.some(
+      (node) => node.depth > 0 && node.remType === "document" && !node.nestedDocumentRef,
+    ),
   );
 }
 
@@ -907,6 +944,7 @@ export async function scanArticles(
   documentRemId: string,
   publishedTagRemId?: string,
   aiGeneratedTagRemId?: string,
+  state?: ArticleState,
 ): Promise<{
   sources: ArticleSource[];
   promotions: ArticleSource[];
@@ -952,10 +990,120 @@ export async function scanArticles(
   }
   const sources = scans.flatMap((scan) => scan.sources);
   const promotions = scans.flatMap((scan) => scan.promotions);
-  const blocked = new Set(scans.flatMap((scan) => scan.blocked));
+  const blocked = new Set([
+    ...scans.flatMap((scan) => scan.blocked),
+    ...(remnote.unmatchedColumnDocuments ?? []),
+  ]);
+  const inherited = new Map<string, ArticleSource>();
+  const completed = new Set(state?.receipts.map((receipt) => receipt.source.remId));
+  const expanded = new Map<string, string>();
+  const expand = async (parent: ArticleSource, depth = 0): Promise<void> => {
+    const routeKey = JSON.stringify([
+      parent.nestedParentRemId,
+      parent.columnParent,
+      parent.columnTargets,
+      parent.archiveBinding,
+      parent.tagTrigger,
+      isPublicationDraft(parent),
+    ]);
+    if (expanded.get(parent.remId) === routeKey) return;
+    if (depth > 80 || expanded.size > 5000)
+      throw Error("nested Document discovery exceeds safety bounds");
+    expanded.set(parent.remId, routeKey);
+    for (const node of parent.nodes.filter((item) => item.nestedDocumentRef)) {
+      try {
+        if (roots.has(node.remId) || /^\s*%{3}/u.test(node.title))
+          throw Error("nested Document is excluded or a column root");
+        const marker = articleMarker(node.title);
+        const child = await snapshotArticle(
+          remnote,
+          node.remId,
+          false,
+          aiGeneratedTagRemId,
+          Boolean(remnote.richText),
+          marker ? undefined : isPublicationDraft(parent),
+        );
+        if (
+          child.parentRemId !== node.parentRemId ||
+          child.nodes[0]?.remType !== "document" ||
+          articleMarker(child.nodes[0].title) !== marker
+        )
+          throw Error("nested Document moved during discovery");
+        child.nestedParentRemId = parent.remId;
+        const route =
+          parent.columnParent ??
+          parent.columnTargets?.find(
+            (column) => column.documentRemId === parent.tagTrigger?.triggerTagRemId,
+          );
+        if (route) child.columnParent = route;
+        if (parent.columnTargets) child.columnTargets = parent.columnTargets;
+        if (parent.archiveBinding) child.archiveBinding = parent.archiveBinding;
+        const existing = inherited.get(child.remId);
+        if (existing && existing.nestedParentRemId !== parent.remId)
+          throw Error("ambiguous nested Document parent");
+        inherited.set(child.remId, child);
+        await expand(child, depth + 1);
+      } catch {
+        blocked.add(node.remId);
+      }
+    }
+  };
+  for (const source of [...sources, ...promotions])
+    await expand(inherited.get(source.remId) ?? source);
+  for (const receipt of state?.receipts ?? []) {
+    const prior = receipt.source;
+    if (
+      !["verified", "archived"].includes(receipt.stage) ||
+      receipt.legacyArchived ||
+      prior.nodes[0]?.remType !== "document" ||
+      expanded.has(prior.remId)
+    )
+      continue;
+    try {
+      if (
+        prior.columnTargets?.some(
+          (column) =>
+            !columns?.some(
+              (current) =>
+                current.documentRemId === column.documentRemId &&
+                current.id === column.id &&
+                current.title === column.title,
+            ),
+        )
+      )
+        throw Error("published parent column changed");
+      const parent = await snapshotArticle(
+        remnote,
+        prior.remId,
+        Boolean(prior.tagTrigger),
+        aiGeneratedTagRemId,
+        Boolean(remnote.richText),
+        isPublicationDraft(prior),
+      );
+      await expand({ ...prior, ...parent });
+    } catch {
+      blocked.add(prior.remId);
+    }
+  }
+  const candidates = sources.filter((source) => !inherited.has(source.remId));
+  for (const source of inherited.values()) {
+    if (completed.has(source.remId)) continue;
+    const root = source.nodes[0] as ArticleNode;
+    const documentId =
+      source.columnParent?.documentRemId ?? source.archiveBinding?.documentRemId ?? documentRemId;
+    const done =
+      bindings.get(documentId) ??
+      (await queueChildren(remnote, documentId)).find((node) => node.title === "已发布")?.remId;
+    if (hasTag(root, done)) continue;
+    candidates.push(source);
+  }
   const owners = new Map<string, string>();
-  for (const source of [...sources, ...promotions]) {
+  for (const source of [
+    ...candidates,
+    ...promotions.filter((item) => !inherited.has(item.remId)),
+  ]) {
     for (const node of source.nodes) {
+      if (node.nestedDocumentRef) continue;
       const other = owners.get(node.remId);
       if (other) {
         blocked.add(source.remId);
@@ -964,9 +1112,21 @@ export async function scanArticles(
       owners.set(node.remId, source.remId);
     }
   }
+  for (const source of inherited.values()) {
+    let parent = source.nestedParentRemId;
+    const seen = new Set<string>();
+    while (parent) {
+      if (blocked.has(parent) || seen.has(parent)) {
+        blocked.add(source.remId);
+        break;
+      }
+      seen.add(parent);
+      parent = inherited.get(parent)?.nestedParentRemId;
+    }
+  }
   return {
-    sources: sources.filter((s) => !blocked.has(s.remId)),
-    promotions: promotions.filter((s) => !blocked.has(s.remId)),
+    sources: candidates.filter((s) => !blocked.has(s.remId)),
+    promotions: promotions.filter((s) => !inherited.has(s.remId) && !blocked.has(s.remId)),
     blocked: [...blocked],
     nodeCount: scans.reduce((sum, s) => sum + s.nodeCount, 0),
     taggedCount: scans.reduce((sum, s) => sum + s.taggedCount, 0),
@@ -1111,12 +1271,19 @@ async function scanBinding(
             excluded = true;
             break;
           }
-          if (eligible.has(parent)) throw new Error("overlapping tag sources");
+          if (eligible.has(parent)) {
+            excluded = true;
+            break;
+          }
           parent = node.parentRemId;
         }
         if (excluded) continue;
         const source = await snapshotArticle(remnote, id, true, aiGeneratedTagRemId);
-        if (source.nodes.some((node) => node.depth > 0 && eligible.has(node.remId)))
+        if (
+          source.nodes.some(
+            (node) => node.depth > 0 && !node.nestedDocumentRef && eligible.has(node.remId),
+          )
+        )
           throw new Error("overlapping tag sources");
         const root = source.nodes[0] as ArticleNode;
         if (
@@ -1344,7 +1511,8 @@ export async function archiveArticle(
     (external && hasTag(switched.nodes[0] as ArticleNode, external.triggerTagRemId))
   )
     throw new Error("trigger tag removal readback mismatch");
-  if (switched.nodes[0]?.title === original.title) await remnote.updateTitle(source.remId, title);
+  if (original.title !== cleared && switched.nodes[0]?.title === original.title)
+    await remnote.updateTitle(source.remId, title);
   const final = await sourceSnapshot(remnote, source);
   if (
     !verified(final) ||
@@ -1440,6 +1608,7 @@ export async function runArticles(options: {
     documentRemId,
     options.publishedTagRemId,
     options.aiGeneratedTagRemId,
+    state,
   );
   const completed = new Set(state.receipts.map((r) => r.source.remId));
   const held = new Set(
@@ -1508,6 +1677,8 @@ export async function runArticles(options: {
   losslessTitle(source.nodes[0] as ArticleNode);
   const prepared = await publisher.prepare(source.nodes);
   validateArticle(source, prepared, state);
+  if (nestedPublicationWaiting(source, prepared.nestedLinksReady))
+    throw Error("nested_document_links_pending");
   const savedDraft = state.drafts?.find(
     (draft) => draft.source.remId === source.remId && draft.status === "ready",
   );
@@ -1578,6 +1749,8 @@ export async function runArticles(options: {
     .format(options.currentTime?.() ?? options.now)
     .replaceAll("-", ".");
   const stamped = await publisher.prepare(source.nodes, firstPublishedAt, seriesLabel);
+  if (nestedPublicationWaiting(source, stamped.nestedLinksReady))
+    throw Error("nested_document_links_pending");
   if (mentionIdentity(stamped.mentionBindings) !== mentionIdentity(prepared.mentionBindings))
     throw new Error("mention identity changed before submission");
   prepared.html = stamped.html;
@@ -1689,6 +1862,7 @@ export async function adoptPublishedArticle(options: {
     options.documentRemId,
     options.publishedTagRemId,
     options.aiGeneratedTagRemId,
+    state,
   );
   const source = scan.sources.find((candidate) => candidate.remId === sourceRemId);
   if (!source)

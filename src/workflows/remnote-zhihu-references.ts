@@ -28,6 +28,7 @@ function label(value: string) {
 export function hasReferences(nodes: ArticleNode[]) {
   return nodes.some(
     (n) =>
+      n.nestedDocumentRef ||
       n.inlineRefs?.length ||
       internal.test(n.text) ||
       internal.test(JSON.stringify(n.richText)) ||
@@ -41,11 +42,14 @@ export async function projectReferences(
   state: ArticleState | undefined,
   accountId: string,
   read: (id: string) => Promise<PublicArticle>,
-): Promise<{ nodes: ArticleNode[]; referenceVersion?: string }> {
+): Promise<{ nodes: ArticleNode[]; referenceVersion?: string; nestedLinksReady?: boolean }> {
   if (!hasReferences(nodes)) return { nodes };
   if (!state) throw Error("reference_ledger_required");
   const { receipts, drafts } = state;
   const resolved = new Map<string, Target>();
+  const nestedIds = new Set(
+    nodes.filter((node) => node.nestedDocumentRef).map((node) => node.remId),
+  );
   async function target(id: string, raw: string): Promise<Target> {
     if (!/^[\w-]+$/u.test(id)) throw Error("reference_unresolved");
     const cached = resolved.get(id);
@@ -54,7 +58,8 @@ export async function projectReferences(
     if (matches.length > 1) throw Error("reference_ambiguous");
     const receipt = matches[0];
     const pending = Boolean(
-      receipt ||
+      nestedIds.has(id) ||
+        receipt ||
         drafts?.some((d) => d.source.remId === id && d.status !== "published") ||
         /^\s*[%％]/u.test(raw),
     );
@@ -86,6 +91,14 @@ export async function projectReferences(
   }
   const projected: ArticleNode[] = [];
   for (const node of nodes) {
+    if (node.nestedDocumentRef) {
+      const value = await target(node.remId, node.text);
+      const runs = value.url
+        ? [{ type: "link", url: value.url, children: [{ text: value.label }] }]
+        : [{ text: value.label }];
+      projected.push({ ...node, text: value.label, richText: runs, inlineRefs: [], tags: [] });
+      continue;
+    }
     const refs = node.inlineRefs ?? [];
     const used = new Set<string>();
     const render = async (id: string, raw: string, style: Run = {}) => {
@@ -158,5 +171,11 @@ export async function projectReferences(
   const referenceVersion = createHash("sha256")
     .update(JSON.stringify([...resolved]))
     .digest("hex");
-  return { nodes: projected, referenceVersion };
+  return {
+    nodes: projected,
+    referenceVersion,
+    ...(nestedIds.size
+      ? { nestedLinksReady: [...nestedIds].every((id) => Boolean(resolved.get(id)?.url)) }
+      : {}),
+  };
 }

@@ -119,6 +119,7 @@ export function automaticDraftTime(
 ): AutomaticDraftTime | undefined {
   const evidence: DraftTimeEvidence[] = [];
   for (const node of source.nodes) {
+    if (node.nestedDocumentRef) continue;
     const text = normalized(node.text);
     if (!text) continue;
     if (validTime(node.createdAt, now))
