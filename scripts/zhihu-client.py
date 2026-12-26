@@ -279,7 +279,9 @@ def columns_for_tags(client, url_token, tags):
     url = f"https://www.zhihu.com/api/v4/members/{quote(url_token, safe='')}/column-contributions"
     offset, seen, matched = 0, set(), {}
     for _ in range(50):
-        page = client._get(url, {"limit": 20, "offset": offset})
+        # Match the current profile Columns tab's request contract.
+        page = client._get(url, {"offset": offset, "limit": 50,
+                                 "include": "data[*].column.articles_count,voteup_count"})
         items = page["data"]
         for item in items:
             column = item["column"]

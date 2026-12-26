@@ -146,7 +146,10 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(adapter.columns_for_tags(client, 'author', ['First', 'Second', 'Unrelated']),
                              [{'id': 'one', 'title': 'First'}, {'id': 'two', 'title': 'Second'}])
             self.assertEqual([call.args[1] for call in check.call_args_list], ['one', 'two'])
-            self.assertEqual(client._get.call_args.args[1]['offset'], 2)
+            self.assertEqual([call.args[1] for call in client._get.call_args_list], [
+                {'offset': offset, 'limit': 50, 'include': 'data[*].column.articles_count,voteup_count'}
+                for offset in (0, 2)
+            ])
 
     def test_discover_only_managed_columns_and_reject_duplicate_titles(self):
         client = MagicMock()
