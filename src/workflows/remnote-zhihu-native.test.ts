@@ -55,10 +55,28 @@ describe("native article marks", () => {
       ),
     ).toThrow();
   });
+  it("accepts a cleared editor flag without changing text or marks and rejects an active flag", () => {
+    expect(
+      markedSnapshotContent([{ i: "m", text: "ordinary", workInProgressRem: false, b: true }], []),
+    ).toEqual([{ text: "ordinary", bold: true }]);
+    expect(
+      markedSnapshotContent([{ i: "m", text: "active", workInProgressRem: true }], []),
+    ).toBeUndefined();
+    expect(() =>
+      markedSnapshotContent(
+        [
+          { i: "m", text: "cleared", workInProgressRem: false },
+          { i: "m", text: "active", workInProgressRem: true },
+        ],
+        [],
+      ),
+    ).toThrow();
+  });
   class Reader extends ArticleRemNoteMcp {
     calls: string[] = [];
     native: unknown[] = ["Ordinary ", { i: "m", text: "underlined", u: true }];
     identity = "node";
+    backText: unknown[] | undefined;
     primary: unknown;
     protected override async call(name: string): Promise<unknown> {
       this.calls.push(name);
@@ -68,7 +86,9 @@ describe("native article marks", () => {
       }
       return {
         complete: true,
-        nodes: [{ remId: this.identity, nativeSnapshot: { text: this.native } }],
+        nodes: [
+          { remId: this.identity, nativeSnapshot: { text: this.native, backText: this.backText } },
+        ],
       };
     }
   }
@@ -79,6 +99,13 @@ describe("native article marks", () => {
       { text: "underlined", underline: true },
     ]);
     expect(r.calls).toEqual(["personalwebsite_richtext", "personalwebsite_nodes"]);
+  });
+  it("reads the cleared flag through the existing snapshot tool while still rejecting card content", async () => {
+    const r = new Reader();
+    r.native = [{ i: "m", text: "text", workInProgressRem: false }];
+    expect(await r.richText("node")).toEqual([{ text: "text" }]);
+    r.backText = ["card answer"];
+    await expect(r.richText("node")).rejects.toThrow("Unsupported rich-text field");
   });
   it("preserves the native code alias without stripping adjacent plain text", async () => {
     const r = new Reader();
