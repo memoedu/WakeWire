@@ -1,7 +1,15 @@
 import crypto from "node:crypto";
 import { allChildren, losslessTitle, type RemNode, type RemNoteReader } from "./remnote-todo.js";
+import {
+  type AutomaticDraftTime,
+  automaticDraftTime,
+  type DraftTimeConfig,
+  inDraftTimeScope,
+  readRecordingEvidence,
+} from "./remnote-zhihu-draft-time.js";
 
 export interface ArticleRem extends RemNode {
+  createdAt?: number | undefined;
   unreadableMarkedRoot?: true;
   tags?: Array<{ tagRemId: string; name: string }> | undefined;
 }
@@ -15,6 +23,7 @@ export interface ColumnDocument {
   title: string;
 }
 export interface ArticleReader extends RemNoteReader {
+  automaticDraftTime?: DraftTimeConfig | undefined;
   columnDocuments?: ColumnDocument[];
   secondary?: ArticleBinding | undefined;
   dateTrash?(): Promise<string>;
@@ -77,6 +86,7 @@ export interface ArticleReceipt {
   promotionSlot?: string;
 }
 export interface ArticleState {
+  automaticDraftTimes?: AutomaticDraftTime[];
   dateRemovals?: DateRemoval[];
   receipts: ArticleReceipt[];
   drafts?: ArticleDraft[];
@@ -515,7 +525,7 @@ interface DateRemoval {
 }
 
 // Only for selected, marked articles. Without a save callback this projects a read-only preview.
-export async function applyDraftDate(
+async function applyExplicitDraftDate(
   reader: ArticleReader,
   source: ArticleSource,
   state: ArticleState,
@@ -600,6 +610,53 @@ export async function applyDraftDate(
       save();
     }
   }
+}
+
+const recordingEvidence = new WeakMap<ArticleReader, ReturnType<typeof readRecordingEvidence>>();
+
+// Generated metadata shares the existing footer and review contract. The first
+// evidence-backed timestamp is frozen before draft creation and reused on retries.
+export function applyAutomaticDraftDate(
+  reader: ArticleReader,
+  source: ArticleSource,
+  state: ArticleState,
+  now: Date,
+  save?: () => void,
+) {
+  if (source.draftCompletedOn) return;
+  const config = reader.automaticDraftTime;
+  if (!config || !inDraftTimeScope(source, config)) return;
+  const saved = state.automaticDraftTimes?.find((item) => item.sourceId === source.remId);
+  if (saved) {
+    source.draftCompletedOn = saved.date;
+    return;
+  }
+  let recordings = recordingEvidence.get(reader);
+  if (!recordings) {
+    recordings = config.recordingManifestsDirectory
+      ? readRecordingEvidence(config.recordingManifestsDirectory)
+      : [];
+    recordingEvidence.set(reader, recordings);
+  }
+  const result = automaticDraftTime(source, recordings, now);
+  if (!result) return;
+  source.draftCompletedOn = result.date;
+  if (save) {
+    state.automaticDraftTimes ??= [];
+    state.automaticDraftTimes.push(result);
+    save();
+  }
+}
+
+export async function applyDraftDate(
+  reader: ArticleReader,
+  source: ArticleSource,
+  state: ArticleState,
+  now: Date,
+  save?: () => void,
+) {
+  await applyExplicitDraftDate(reader, source, state, now, save);
+  applyAutomaticDraftDate(reader, source, state, now, save);
 }
 
 export async function snapshotArticle(

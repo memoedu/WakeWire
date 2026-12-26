@@ -33,7 +33,7 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion)])).digest('hex');
 }
 export async function auditControlled(o){
- const {applyDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
@@ -129,6 +129,12 @@ export async function auditControlled(o){
     decision.direction='local';
    }
    if(decision.direction==='conflict')throw Error(decision.code);
+   // An old public article receives the timestamp on its next content revision.
+   if(item.published&&!promotion&&!linksOnly&&['local','merge'].includes(decision.direction)&&!source.draftCompletedOn){
+    const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
+    applyAutomaticDraftDate(reader,original,state,new Date(),o.saveState);
+    if(original.draftCompletedOn)source.draftCompletedOn=original.draftCompletedOn;
+   }
    if(decision.direction==='none'&&item.published&&item.receipt.referenceVersion){
     const projection=await publisher.prepare(source.nodes);
     if(projection.referenceVersion!==item.receipt.referenceVersion)decision.direction='local';
@@ -360,6 +366,7 @@ async function main(){
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
+ reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),

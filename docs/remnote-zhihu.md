@@ -26,6 +26,19 @@
 
 `state.json` 的 `dateRemovals` 在移动前记录原节点和日期。回执不明时只回读，不能重复移动。每篇只提取一次，重审、跨年、转正和修订沿用已记录的初稿日期。声明参与知乎版本校验，不回写到 RemNote 正文。云端声明被修改时暂停同步。既有公开文章不回填。
 
+可选的 `automaticDraftTime` 属性按专栏 Document 的确切 Rem ID 启用，适用于直属稿件及以该 Document 为 Tag 的外部稿件，仍走已有标记、审核与修订入口：
+
+```json
+{
+  "automaticDraftTime": {
+    "columnDocumentRemIds": ["<column-document-rem-id>"],
+    "recordingManifestsDirectory": "<absolute-AsyncWorkflow-recordings-directory>"
+  }
+}
+```
+
+显式输入的初稿日期仍优先使用。自动时间取可核实的正文母节点与非空内容块原始创建时间，以及已有录音归档回执通过 Rem ID 或长文本重叠证明关联的录音处理时间中的最后一个。时间转换至上海时区，精确到分钟，文末显示「初稿写于 2026.11.21 23:59」。未匹配的片段及缺失回执略过，无有效证据时不生成时间。首次生成的有效证据与时间存入 `state.json` 的 `automaticDraftTimes`，预览只读，重审及修订沿用记录。旧公开稿在下一次内容修订时根据既有公开基线补充，仍须作者批准对应版本。
+
 ```json
 {
   "columnRouting": "tags",

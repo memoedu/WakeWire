@@ -8,13 +8,13 @@ spec=importlib.util.spec_from_file_location('sync_adapter',Path(__file__).with_n
 adapter=importlib.util.module_from_spec(spec);spec.loader.exec_module(adapter)
 FOOTER=re.compile(r'(<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p>)(<p(?:\s[^>]*)?>第\d+\s*篇\s*\|\s*day\s*\d+</p>)?<p(?:\s[^>]*)?>首次发布时间：(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}|待发布)</p>\s*$')
 
-DRAFT_FOOTER=re.compile(r'<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p><p(?:\s[^>]*)?>初稿完成于 (\d{4}\.\d{2}\.\d{2})</p>\s*$')
+DRAFT_FOOTER=re.compile(r'<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p><p(?:\s[^>]*)?>(初稿完成于|初稿写于) (\d{4}\.\d{2}\.\d{2}(?: \d{2}:\d{2})?)</p>\s*$')
 
 def unified_body(article, expected):
     html=article['content']
     if not expected:return html,''
     match=DRAFT_FOOTER.search(html)
-    if not match or match[1]!=expected:raise ValueError('sync_draft_date_changed')
+    if not match or match[2]!=expected or match[1]!=('初稿写于' if len(expected)>10 else '初稿完成于'):raise ValueError('sync_draft_date_changed')
     return html[:match.start()],html[match.start():]
 
 def body(article):
