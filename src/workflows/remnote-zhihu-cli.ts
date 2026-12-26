@@ -18,8 +18,10 @@ import {
   articleMarker,
   type CloudDraft,
   type ColumnDocument,
+  columnDocumentTitle,
   eligibleArticleSource,
   ensureArticleBucket,
+  expandColumnPublicationMarkers,
   isPublicationDraft,
   type MentionBinding,
   nextPublicationSlot,
@@ -165,6 +167,25 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
   async discoverColumns(publisher: Pick<ZhihuPublisher, "managedColumns">): Promise<void> {
     if (!this.boundKb) throw new Error("column discovery requires the bound knowledge base");
     const documents: ColumnDocument[] = [];
+    const search = async (args: Record<string, unknown>) => {
+      try {
+        return await this.call("remnote_search", args);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (
+          !/^remnote_search: .*?(?:MCP request failed|timeout|timed out|connection lost|fetch failed)/iu.test(
+            message,
+          )
+        )
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const status = z
+          .object({ connected: z.literal(true), knowledgeBaseId: z.literal(this.boundKb) })
+          .parse(await this.call("remnote_status", {}));
+        if (!status.connected) throw error;
+        return this.call("remnote_search", args);
+      }
+    };
     for (const column of await publisher.managedColumns()) {
       const matches = new Set<string>();
       const cursors = new Set<string>();
@@ -180,7 +201,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
             truncated: z.boolean().optional(),
           })
           .parse(
-            await this.call("remnote_search", {
+            await search({
               query: column.title,
               view: "full",
               contentMode: "none",
@@ -190,7 +211,8 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
           );
         if (page.truncated) throw new Error("column Document search incomplete");
         for (const node of page.results)
-          if (node.remType === "document" && node.title === column.title) matches.add(node.remId);
+          if (node.remType === "document" && columnDocumentTitle(node.title) === column.title)
+            matches.add(node.remId);
         if (!page.hasMore) break;
         if (!page.nextCursor || cursors.has(page.nextCursor) || cursors.size >= 100)
           throw new Error("invalid column Document cursor");
@@ -1121,6 +1143,11 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         return;
       }
       if (action === "audit") {
+        const groupMarked = await expandColumnPublicationMarkers(
+          remnote,
+          state,
+          config.documentRemId,
+        );
         const recovered = await archivePreparedArticles({ ...shared, reader });
         const slot = reviewSlot(now) ?? nextPublicationSlot(now);
         const synchronization = revisionWorkflow
@@ -1141,6 +1168,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
           at: finishedAt,
           finishedAt,
           ...result,
+          groupMarked,
           ...(synchronization ? { synchronization } : {}),
           issues: feedback.issues,
           summary,

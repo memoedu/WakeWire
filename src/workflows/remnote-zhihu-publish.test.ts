@@ -8,6 +8,7 @@ import type { RemNode } from "./remnote-todo.js";
 import {
   type ArticlePublisher,
   type ArticleReader,
+  type ArticleRem,
   type ArticleState,
   type CloudDraft,
   snapshotArticle,
@@ -21,7 +22,7 @@ import {
 import { articleFeedback } from "./remnote-zhihu-review.js";
 
 async function fixture() {
-  const nodes = new Map<string, RemNode>([
+  const nodes = new Map<string, ArticleRem>([
     ["doc", { remId: "doc", title: "Source document", remType: "document" }],
     [
       "source",
@@ -61,6 +62,14 @@ async function fixture() {
     async updateTitle(id, title) {
       mutations++;
       Object.assign(nodes.get(id) as RemNode, { title });
+    },
+    async updateTags(id, add, remove) {
+      mutations++;
+      const node = nodes.get(id) as ArticleRem;
+      node.tags = (node.tags ?? []).filter((tag) => !remove.includes(tag.tagRemId));
+      for (const tagRemId of add)
+        if (!node.tags.some((tag) => tag.tagRemId === tagRemId))
+          node.tags.push({ tagRemId, name: nodes.get(tagRemId)?.title ?? tagRemId });
     },
     async move(id, parentRemId, expected) {
       const row = nodes.get(id) as RemNode;
@@ -504,8 +513,9 @@ describe("prepared Zhihu publication without RemNote", () => {
     });
     expect(await archivePreparedArticles(f.archive)).toEqual({ archived: 1, archivePending: 0 });
     expect(f.nodes.get("source")).toMatchObject({
-      parentRemId: "bucket",
+      parentRemId: "doc",
       title: "Prepared article",
+      tags: [{ tagRemId: "bucket", name: "已发布" }],
     });
     expect(f.posts()).toBe(1);
   });

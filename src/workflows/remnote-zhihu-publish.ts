@@ -337,6 +337,7 @@ export async function publishPreparedArticles(options: {
 export async function archivePreparedArticles(options: {
   reader: () => Promise<ArticleReader>;
   documentRemId: string;
+  publishedTagRemId?: string;
   state: ArticleState;
   save: () => void;
   publisher?: ArticlePublisher;
@@ -362,7 +363,7 @@ export async function archivePreparedArticles(options: {
       if (document.remType !== "document") throw new Error("source Document changed");
       for (const receipt of pending) {
         try {
-          await archiveArticle(remnote, options.documentRemId, receipt);
+          await archiveArticle(remnote, options.documentRemId, receipt, options.publishedTagRemId);
           receipt.stage = "archived";
           delete receipt.archiveIssue;
           options.save();

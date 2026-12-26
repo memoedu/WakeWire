@@ -8,6 +8,7 @@ import {
   type ArticleState,
   adoptPublishedArticle,
   applyDraftDate,
+  expandColumnPublicationMarkers,
   nextPublicationSlot,
   parseDraftDate,
   publicationSlot,
@@ -24,7 +25,7 @@ import { ArticleRemNoteMcp } from "./remnote-zhihu-cli.js";
 import { articleFeedback, auditArticles } from "./remnote-zhihu-review.js";
 
 function fixture() {
-  const nodes = new Map<string, RemNode>([
+  const nodes = new Map<string, ArticleRem>([
     ["doc", { remId: "doc", title: "Article Source", remType: "document" }],
     ["published", { remId: "published", title: "已发布", parentRemId: "doc" }],
     ["old", { remId: "old", title: "%archived", parentRemId: "published" }],
@@ -56,6 +57,13 @@ function fixture() {
     },
     async updateTitle(id, title) {
       (nodes.get(id) as RemNode).title = title;
+    },
+    async updateTags(id, add, remove) {
+      const node = nodes.get(id) as ArticleRem;
+      node.tags = (node.tags ?? []).filter((tag) => !remove.includes(tag.tagRemId));
+      for (const tagRemId of add)
+        if (!node.tags.some((tag) => tag.tagRemId === tagRemId))
+          node.tags.push({ tagRemId, name: nodes.get(tagRemId)?.title ?? tagRemId });
     },
     async move(id, parent, expected) {
       const node = nodes.get(id) as RemNode;
@@ -152,7 +160,7 @@ function taggedFixture() {
     node.tags = (node.tags ?? []).filter((tag) => !remove.includes(tag.tagRemId));
     for (const tagRemId of add)
       if (!node.tags.some((tag) => tag.tagRemId === tagRemId))
-        node.tags.push({ tagRemId, name: tagRemId });
+        node.tags.push({ tagRemId, name: nodes.get(tagRemId)?.title ?? tagRemId });
   };
   return {
     ...f,
@@ -408,6 +416,24 @@ describe("RemNote to Zhihu publishing", () => {
     ).toMatchObject({ published: 1 });
     expect(f.posts()).toBe(1);
   });
+  it("keeps transferred group sources in the ordinary draft review queue across later audits", async () => {
+    const f = reviewFixture();
+    const doc = f.nodes.get("doc") as ArticleRem;
+    f.nodes.delete("sibling");
+    f.nodes.delete("group");
+    doc.title = "%Article Source";
+    (f.nodes.get("one") as ArticleRem).title = "first";
+    (f.nodes.get("two") as ArticleRem).title = "second";
+    f.remnote.columnDocuments = [{ documentRemId: "doc", id: "col", title: "Article Source" }];
+    f.remnote.tagged = async () => ({ results: [] });
+    f.publisher.columnsForTags = async () => [{ id: "col", title: "Article Source" }];
+    expect(await expandColumnPublicationMarkers(f.remnote, f.state, "doc")).toBe(2);
+    expect(doc.title).toBe("Article Source");
+    expect(await auditArticles(f.audit)).toMatchObject({ approved: 2, blocked: 0, published: 0 });
+    expect(await auditArticles(f.audit)).toMatchObject({ approved: 2, blocked: 0, published: 0 });
+    expect(f.creations()).toBe(2);
+    expect(f.posts()).toBe(0);
+  });
   it("rereads the changed source and overwrites its existing verified cloud draft", async () => {
     const f = reviewFixture();
     await auditArticles(f.audit);
@@ -552,7 +578,8 @@ describe("RemNote to Zhihu publishing", () => {
     const result = await runArticles(f.options);
     expect(result).toMatchObject({ published: 1, archived: 1 });
     expect(f.state.receipts[0]?.title).toBe("External title (draft)");
-    expect(f.nodes.get(root.parentRemId as string)?.title).toBe("撰写中");
+    expect(root.parentRemId).toBe("elsewhere");
+    expect(root.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
     expect(root.title).toBe("External title");
   });
   it.each(["text", "concept", "dailyDocument", undefined])(
@@ -612,8 +639,9 @@ describe("RemNote to Zhihu publishing", () => {
     expect(scan.sources.map((source) => source.remId)).toEqual(["one", "external"]);
     expect(scan.sources[0]?.tagTrigger).toBeUndefined();
     await runArticles(f.options);
-    expect(f.nodes.get("one")?.parentRemId).toBe("published");
-    expect(f.tagCalls).toHaveLength(0);
+    expect(f.nodes.get("one")?.parentRemId).toBe("doc");
+    expect(f.nodes.get("one")?.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
+    expect(f.tagCalls).toEqual([{ id: "one", add: ["published"], remove: [] }]);
   });
   it("supports a tagged source at the knowledge-base root without moving it", async () => {
     const f = taggedFixture();
@@ -809,10 +837,8 @@ describe("RemNote to Zhihu publishing", () => {
     expect(await runArticles(f.options)).toMatchObject({ published: 1, archived: 1 });
     expect(f.state.receipts[0]?.title).toBe("first (draft)");
     expect(root.title).toBe("first");
-    expect(f.nodes.get(root.parentRemId as string)).toMatchObject({
-      title: "撰写中",
-      parentRemId: "doc",
-    });
+    expect(root.parentRemId).toBe("doc");
+    expect(f.nodes.get("one")?.tags).toContainEqual({ tagRemId: "published", name: "已发布" });
     expect(f.nodes.get("child")?.parentRemId).toBe("one");
     root.title = "%first";
     const scan = await scanArticles(f.remnote, "doc");
@@ -856,10 +882,14 @@ describe("RemNote to Zhihu publishing", () => {
     });
     expect((await snapshotArticle(f.remnote, "one")).nodes[1]?.text).toBe("label");
   });
-  it("publishes one article, verifies it, and moves the same original tree", async () => {
+  it("publishes one article, verifies it, and tags the same original tree in place", async () => {
     const f = fixture();
     expect(await runArticles(f.options)).toMatchObject({ published: 1, archived: 1 });
-    expect(f.nodes.get("one")).toMatchObject({ parentRemId: "published", title: "first" });
+    expect(f.nodes.get("one")).toMatchObject({
+      parentRemId: "doc",
+      title: "first",
+      tags: [{ tagRemId: "published", name: "已发布" }],
+    });
     expect(f.nodes.get("child")?.parentRemId).toBe("one");
     expect(f.nodes.get("two")?.title).toBe("%second");
     expect(f.state.receipts[0]?.stage).toBe("archived");
@@ -946,27 +976,29 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.state.receipts[0]?.stage).toBe("published");
     expect(f.nodes.get("one")?.parentRemId).toBe("doc");
   });
-  it("recovers a verified publication after move failure without posting again", async () => {
+  it("recovers a verified publication after tag failure without posting again", async () => {
     const f = fixture();
-    const move = f.remnote.move;
-    f.remnote.move = async () => {
+    const updateTags = f.remnote.updateTags;
+    if (!updateTags) throw Error("fixture tag operation missing");
+    f.remnote.updateTags = async () => {
       throw new Error("bridge unavailable");
     };
     await expect(runArticles(f.options)).rejects.toThrow("bridge unavailable");
     expect(f.posts()).toBe(1);
-    f.remnote.move = move;
+    f.remnote.updateTags = updateTags;
     f.options.now = new Date("2026-11-14T05:00:00Z");
     expect((await runArticles(f.options)).archived).toBe(1);
     expect(f.posts()).toBe(1);
   });
-  it("recovers after a move succeeded but the marker update failed", async () => {
+  it("recovers after the tag was added but the marker update failed", async () => {
     const f = fixture();
     const update = f.remnote.updateTitle;
     f.remnote.updateTitle = async () => {
       throw new Error("write failed");
     };
     await expect(runArticles(f.options)).rejects.toThrow("write failed");
-    expect(f.nodes.get("one")?.parentRemId).toBe("published");
+    expect(f.nodes.get("one")?.parentRemId).toBe("doc");
+    expect(f.nodes.get("one")?.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
     expect(f.nodes.get("one")?.title).toBe("%first");
     f.remnote.updateTitle = update;
     await runArticles(f.options);
@@ -1018,7 +1050,8 @@ describe("RemNote to Zhihu publishing", () => {
     f.publisher.verify = verify;
     await runArticles(f.options);
     expect(f.posts()).toBe(1);
-    expect(f.nodes.get("one")?.parentRemId).toBe("published");
+    expect(f.nodes.get("one")?.parentRemId).toBe("doc");
+    expect(f.nodes.get("one")?.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
   });
   it("adopts an explicitly identified matching manual publication without another POST", async () => {
     const f = fixture();
@@ -1038,7 +1071,11 @@ describe("RemNote to Zhihu publishing", () => {
       archived: 1,
     });
     expect(f.posts()).toBe(0);
-    expect(f.nodes.get("one")).toMatchObject({ title: "first", parentRemId: "published" });
+    expect(f.nodes.get("one")).toMatchObject({
+      title: "first",
+      parentRemId: "doc",
+      tags: [{ tagRemId: "published", name: "已发布" }],
+    });
     expect(f.state.receipts[0]?.title).toBe("Author's manual title");
     expect((await adoptPublishedArticle(options)).status).toBe("already-adopted");
     expect(f.state.receipts).toHaveLength(1);
@@ -1295,7 +1332,8 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.state.receipts[0]?.articleId).toBe("777");
     expect(f.state.receipts[0]?.seriesLabel).toBe("第2 篇 | day 2");
     expect(f.state.drafts[0]?.status).toBe("published");
-    expect(f.nodes.get("one")?.parentRemId).toBe("published");
+    expect(f.nodes.get("one")?.parentRemId).toBe("doc");
+    expect(f.nodes.get("one")?.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
   });
   it("publishes only the exact approved draft on an explicit manual run outside the schedule", async () => {
     const f = fixture();
@@ -1329,7 +1367,8 @@ describe("RemNote to Zhihu publishing", () => {
     expect(posts).toBe(1);
     expect(f.state.receipts[0]?.slot).toMatch(/^manual:two:/u);
     expect(f.nodes.get("one")?.title).toBe("%first");
-    expect(f.nodes.get("two")?.parentRemId).toBe("published");
+    expect(f.nodes.get("two")?.parentRemId).toBe("doc");
+    expect(f.nodes.get("two")?.tags?.some((tag) => tag.tagRemId === "published")).toBe(true);
   });
   it("stops if a mention target changes while preparing the final timestamp", async () => {
     const f = fixture();
@@ -1476,6 +1515,91 @@ describe("unified article queue", () => {
     });
     return f;
   }
+  it("expands the marked column into its direct content parents, then clears the container marker", async () => {
+    const f = unified();
+    f.remnote.columnDocuments?.push({ documentRemId: "third", id: "other", title: "Third" });
+    f.nodes.set("third", { remId: "third", title: "%Third", remType: "document" });
+    f.nodes.set("root-a", { remId: "root-a", title: "A", remType: "text", parentRemId: "third" });
+    f.nodes.set("body-a", { remId: "body-a", title: "Independent body A", parentRemId: "root-a" });
+    f.nodes.set("root-b", {
+      remId: "root-b",
+      title: "B",
+      remType: "document",
+      parentRemId: "third",
+    });
+    f.nodes.set("body-b", { remId: "body-b", title: "Independent body B", parentRemId: "root-b" });
+    f.nodes.set("done-third", { remId: "done-third", title: "已发布", parentRemId: "third" });
+    f.nodes.set("already", {
+      remId: "already",
+      title: "Previously published",
+      remType: "document",
+      parentRemId: "third",
+      tags: [{ tagRemId: "done-third", name: "已发布" }],
+    });
+    f.nodes.set("already-body", {
+      remId: "already-body",
+      title: "Old body",
+      parentRemId: "already",
+    });
+    f.nodes.set("leaf", {
+      remId: "leaf",
+      title: "Plain leaf",
+      remType: "text",
+      parentRemId: "third",
+    });
+    f.nodes.set("ignored", {
+      remId: "ignored",
+      title: "%%%Excluded",
+      remType: "document",
+      parentRemId: "third",
+    });
+    f.nodes.set("ignored-body", {
+      remId: "ignored-body",
+      title: "Excluded body",
+      parentRemId: "ignored",
+    });
+    expect(await expandColumnPublicationMarkers(f.remnote, f.state)).toBe(2);
+    expect(f.nodes.get("third")?.title).toBe("Third");
+    expect(f.nodes.get("root-a")?.title).toBe("%A");
+    expect(f.nodes.get("root-b")?.title).toBe("%B");
+    expect(f.nodes.get("already")?.title).toBe("Previously published");
+    expect(f.nodes.get("leaf")?.title).toBe("Plain leaf");
+    expect(f.nodes.get("ignored")?.title).toBe("%%%Excluded");
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    expect(
+      scan.sources
+        .filter((source) => source.columnParent?.documentRemId === "third")
+        .map((source) => source.remId),
+    ).toEqual(["root-a", "root-b"]);
+    expect(await expandColumnPublicationMarkers(f.remnote, f.state)).toBe(0);
+  });
+  it("leaves the container marker recoverable when a child's title write fails", async () => {
+    const f = unified();
+    f.remnote.columnDocuments?.push({ documentRemId: "third", id: "other", title: "Third" });
+    f.nodes.set("third", { remId: "third", title: "%Third", remType: "document" });
+    for (const id of ["a", "b"]) {
+      f.nodes.set(id, { remId: id, title: id, remType: "document", parentRemId: "third" });
+      f.nodes.set(`${id}-body`, {
+        remId: `${id}-body`,
+        title: "Independent body",
+        parentRemId: id,
+      });
+    }
+    const update = f.remnote.updateTitle;
+    f.remnote.updateTitle = async (id, title) => {
+      if (id === "b") throw Error("write interrupted");
+      await update(id, title);
+    };
+    await expect(expandColumnPublicationMarkers(f.remnote, f.state)).rejects.toThrow(
+      "write interrupted",
+    );
+    expect(f.nodes.get("third")?.title).toBe("%Third");
+    expect(f.nodes.get("a")?.title).toBe("%a");
+    f.remnote.updateTitle = update;
+    expect(await expandColumnPublicationMarkers(f.remnote, f.state)).toBe(1);
+    expect(f.nodes.get("third")?.title).toBe("Third");
+    expect(f.nodes.get("b")?.title).toBe("%b");
+  });
   it("discovers a third physical source, derives its column without a tag and merges exact tag IDs", async () => {
     const f = unified();
     const column = { documentRemId: "third", id: "other", title: "Third" };
@@ -1519,8 +1643,12 @@ describe("unified article queue", () => {
       text: "body",
       format: "[]",
     });
-    const bucket = f.nodes.get(note.parentRemId as string);
-    expect(bucket).toMatchObject({ title: "已发布", parentRemId: "third" });
+    expect(note.parentRemId).toBe("third");
+    const tag = note.tags?.find((item) => f.nodes.get(item.tagRemId)?.title === "已发布");
+    expect(f.nodes.get(tag?.tagRemId ?? "")).toMatchObject({
+      title: "已发布",
+      parentRemId: "third",
+    });
     expect(note.title).toBe("New");
   });
   it("resolves an external column tag by ID and defers its archive bucket until verified", async () => {
@@ -1640,7 +1768,8 @@ describe("unified article queue", () => {
       text: "body",
       format: "[]",
     });
-    expect(f.nodes.get("short-doc")?.parentRemId).toBe("archived");
+    expect(f.nodes.get("short-doc")?.parentRemId).toBe("short");
+    expect(f.nodes.get("short-doc")?.tags?.some((tag) => tag.tagRemId === "archived")).toBe(true);
     expect(f.nodes.get("old-note")?.title).toBe("%%plain");
   });
   it("blocks duplicate external bindings instead of sending the same draft twice", async () => {
