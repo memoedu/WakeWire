@@ -7,6 +7,7 @@ import {
   archiveArticle,
   eligibleArticleSource,
   mentionIdentity,
+  nestedPublicationWaiting,
   publicationSlot,
   resolveArticleColumns,
   sameColumnIds,
@@ -238,6 +239,11 @@ export async function publishPreparedArticles(options: {
   if (cloud.state !== "draft") throw new Error("cloud draft state changed");
   const source = draft.source;
   const prepared = await publisher.prepare(source.nodes);
+  if (
+    nestedPublicationWaiting(source, draft.nestedLinksReady) ||
+    nestedPublicationWaiting(source, prepared.nestedLinksReady)
+  )
+    throw Error("nested_document_links_pending");
   validateArticle(source, prepared, state);
   const pending = await publisher.prepare(
     source.nodes,
@@ -286,6 +292,8 @@ export async function publishPreparedArticles(options: {
     seriesLabel,
     source.draftCompletedOn,
   );
+  if (nestedPublicationWaiting(source, stamped.nestedLinksReady))
+    throw Error("nested_document_links_pending");
   if (stamped.referenceVersion !== draft.referenceVersion)
     throw Error("reference_changed_review_required");
   if (mentionIdentity(stamped.mentionBindings) !== mentionIdentity(draft.mentionBindings))

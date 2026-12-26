@@ -539,7 +539,7 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
             raise ValueError("article_outline_depth")
         del stack[depth:]
         ai = tagged(node)
-        current = {"text": node["text"], "children": [], "ai": ai or stack[-1]["ai"], "ai_start": ai and not stack[-1]["ai"], "native": node.get("richText"), "refs": node.get("inlineRefs", []), "diagram": (diagrams or {}).get(node.get("remId"))}
+        current = {"text": node["text"], "children": [], "ai": ai or stack[-1]["ai"], "ai_start": ai and not stack[-1]["ai"], "native": node.get("richText"), "refs": node.get("inlineRefs", []), "diagram": (diagrams or {}).get(node.get("remId")), "hierarchy_link": bool(node.get("nestedDocumentRef"))}
         stack[-1]["children"].append(current)
         stack.append(current)
 
@@ -593,7 +593,7 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
                 result.append(("" if headings else "<ul>") + render_level(node["children"]) + ("" if headings else "</ul>"))
                 continue
             body = native_html(node["native"], node["refs"]) if node["native"] is not None else inline_or_blocks(node["text"])
-            card = standalone_card(body) if not node["children"] and "\n" not in node["text"] and "\r" not in node["text"] else None
+            card = standalone_card(body) if not node["hierarchy_link"] and not node["children"] and "\n" not in node["text"] and "\r" not in node["text"] else None
             if card:
                 flush()
                 result.append('<div data-outline-atomic="1">' + ("<p>" + badge + "</p>" if badge else "") + card + '</div>')

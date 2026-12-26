@@ -3,8 +3,9 @@ from zhihu_sync_model import signature,rows_from_html
 from zhihu_article_format import normalize,format_structure,prepare as prepare_layout
 
 def atom(node,root=False,ai_tag=None):
-    return {'text':node['text'],'runs':None if root else node.get('richText'),
-            'refs':node.get('inlineRefs',[]),'ai':any(t['tagRemId']==ai_tag for t in node.get('tags',[])) if ai_tag else False}
+    nested=bool(node.get('nestedDocumentRef'))
+    return {'text':node['text'],'runs':None if root or nested else node.get('richText'),
+            'nested':nested,'refs':[] if nested else node.get('inlineRefs',[]),'ai':any(t['tagRemId']==ai_tag for t in node.get('tags',[])) if ai_tag and not nested else False}
 
 def reconcile(request,project,body):
     base,local,remote=request['baselineSource'],request['source'],request['article']
@@ -16,7 +17,11 @@ def reconcile(request,project,body):
     for node in base['nodes']:
         if node.get('parentRemId') in red:
             red.add(node['remId'])
-    missing=sorted(set(baseline)-set(actual)-red)
+    split={n["remId"] for n in local["nodes"] if n.get("nestedDocumentRef")}
+    for node in base["nodes"]:
+        if node.get("parentRemId") in split:
+            split.add(node["remId"])
+    missing=sorted(set(baseline)-set(actual)-red-split)
     if missing:return conflict('sync_source_deletion_requires_review',missing)
     changed={rid for rid,n in actual.items() if rid not in baseline or atom(n,rid==local['remId'],local.get('aiGeneratedTagRemId'))!=atom(baseline[rid],rid==base['remId'],base.get('aiGeneratedTagRemId'))}
     shape=lambda source:[(n['remId'],n.get('parentRemId') if n['depth'] else None,n['depth']) for n in source['nodes']]
@@ -24,6 +29,7 @@ def reconcile(request,project,body):
     old_html,_=body(before);html,_=body(remote)
     remote_changed=before['title']!=remote['title'] or normalize(old_html)!=normalize(html) or format_structure(old_html)!=format_structure(html)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
+    if any(n.get('nestedDocumentRef') for n in [*base['nodes'],*local['nodes']]):return conflict('sync_nested_document_remote_edit_requires_review')
     if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')
     try:remote_plan=project(base,remote)
     except ValueError as error:return conflict(str(error))

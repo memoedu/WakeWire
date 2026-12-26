@@ -4,7 +4,9 @@ import {
   type ArticleReview,
   type ArticleState,
   applyDraftDate,
+  articleMarker,
   eligibleArticleSource,
+  isPublicationDraft,
   mentionIdentity,
   sameColumnIds,
   saveReviewDraft,
@@ -72,6 +74,7 @@ export async function auditArticles(options: {
     options.documentRemId,
     options.publishedTagRemId,
     options.aiGeneratedTagRemId,
+    state,
   );
   delete state.reviewFailure;
   const completed = new Set(state.receipts.map((r) => r.source.remId));
@@ -134,11 +137,13 @@ export async function auditArticles(options: {
         Boolean(source.tagTrigger),
         options.aiGeneratedTagRemId,
         source.nativeRichText,
+        source.nestedParentRemId ? isPublicationDraft(source) : undefined,
       );
       if (
         !eligibleArticleSource(source, fresh) ||
         fresh.fingerprint !== source.fingerprint ||
-        fresh.parentRemId !== source.parentRemId
+        fresh.parentRemId !== source.parentRemId ||
+        articleMarker(fresh.nodes[0]?.title ?? "") !== articleMarker(source.nodes[0]?.title ?? "")
       )
         throw new Error("source changed during review");
       if (
@@ -172,6 +177,7 @@ export async function auditArticles(options: {
     }
     record(review);
   }
+  state.columnIssues = [];
   for (const sourceRemId of scan.blocked) {
     let title = "来源结构待核对";
     try {
@@ -179,13 +185,25 @@ export async function auditArticles(options: {
     } catch {
       /* Keep the source untouched if metadata cannot be read. */
     }
+    if (options.remnote.unmatchedColumnDocuments?.includes(sourceRemId))
+      state.columnIssues.push({
+        title,
+        reason:
+          state.columnCreations?.[sourceRemId]?.status === "submitting"
+            ? "专栏创建结果待核对，刷新会继续查找同名专栏。"
+            : "尚未匹配到账号管理的同名知乎专栏。",
+      });
     record({
       sourceRemId,
       title,
       slot: options.slot,
       checkedAt: options.now.toISOString(),
       status: "blocked",
-      issues: ["来源存在重叠标记或不支持的内容，未创建可发布稿件。"],
+      issues: [
+        options.remnote.unmatchedColumnDocuments?.includes(sourceRemId)
+          ? "该 Document 已标记知乎专栏，但尚未匹配到账号管理的同名知乎专栏。"
+          : "来源存在重叠标记或不支持的内容，未创建可发布稿件。",
+      ],
     });
   }
   const blocked = sources.length - approved + scan.blocked.length;
