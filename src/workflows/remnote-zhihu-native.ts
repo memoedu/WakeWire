@@ -19,6 +19,8 @@ const marked = z
     h: z.union([z.number(), z.string()]).optional(),
     url: z.string().optional(),
     iUrl: z.string().optional(),
+    // A cleared editor work-in-progress flag has no visible formatting.
+    workInProgressRem: z.literal(false).optional(),
   })
   .strict();
 const math = z
@@ -54,6 +56,7 @@ export function markedSnapshotContent(
         typeof part === "object" &&
         (("u" in part && typeof part.u === "boolean") ||
           ("code" in part && typeof part.code === "boolean") ||
+          ("workInProgressRem" in part && part.workInProgressRem === false) ||
           "tc" in part ||
           "h" in part),
     )

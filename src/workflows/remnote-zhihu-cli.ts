@@ -479,6 +479,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
         hasRedForeground(node.nativeSnapshot.backText ?? [])
       )
         return null;
+      if (node.nativeSnapshot.backText?.length) throw error;
       const content = markedSnapshotContent(node.nativeSnapshot.text, node.inlineRefs ?? []);
       if (!content) throw error;
       return content;
