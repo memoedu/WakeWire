@@ -213,9 +213,10 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
           .parse(
             await search({
               query: column.title,
-              view: "full",
+              view: "compact",
               contentMode: "none",
-              limit: 150,
+              limit: 50,
+              ...(this.automaticDraftTime ? { timeoutMs: 50_000 } : {}),
               ...(cursor ? { cursor } : {}),
             }),
           );
