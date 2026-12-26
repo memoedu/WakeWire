@@ -408,6 +408,23 @@ describe("RemNote to Zhihu publishing", () => {
     ).toMatchObject({ published: 1 });
     expect(f.posts()).toBe(1);
   });
+  it("rereads the changed source and overwrites its existing verified cloud draft", async () => {
+    const f = reviewFixture();
+    await auditArticles(f.audit);
+    const before = structuredClone(f.state.drafts?.find((d) => d.source.remId === "one"));
+    expect(before?.draftId).toBeDefined();
+    (f.nodes.get("child") as RemNode).title = "Updated body";
+    expect(
+      await auditArticles({ ...f.audit, now: new Date("2026-11-14T02:00:00Z") }),
+    ).toMatchObject({ approved: 2, blocked: 0, published: 0 });
+    const updated = f.state.drafts?.find((d) => d.source.remId === "one");
+    expect(updated?.draftId).toBe(before?.draftId);
+    expect(updated?.source.fingerprint).not.toBe(before?.source.fingerprint);
+    expect(updated?.text).toContain("Updated body");
+    expect(f.cloud.get(updated?.draftId ?? "")?.text).toBe(updated?.text);
+    expect(f.creations()).toBe(2);
+    expect(f.posts()).toBe(0);
+  });
   it("does not publish unreviewed or edited sources, while an independent approved article can proceed", async () => {
     const f = reviewFixture();
     expect(await runArticles({ ...f.options, requirePreflight: true })).toMatchObject({

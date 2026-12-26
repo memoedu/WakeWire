@@ -32,6 +32,13 @@ type DigestRecord = {
   approvedVersion?: string;
   pinId?: string;
 };
+type RefreshResult = { reviewed: number; approved: number; blocked: number };
+type Refresh = {
+  status: "queued" | "running" | "completed" | "failed";
+  requestedAt: string;
+  finishedAt?: string;
+  result?: RefreshResult;
+};
 type Options = {
   home: string;
   accountId: string;
@@ -40,6 +47,7 @@ type Options = {
   digests: boolean;
   readState(): ArticleState;
   save(file: string, value: unknown): void;
+  refresh(): Promise<RefreshResult>;
   execute(command: string, target: string, version: string): Promise<void>;
 };
 
@@ -94,6 +102,8 @@ function jsonFiles(directory: string, accepts: RegExp) {
 export function publicReviews(options: Options) {
   const jobsDir = path.join(options.home, "public-reviews");
   const digestsDir = path.join(options.home, "digests");
+  const refreshFile = path.join(options.home, "public-review-refresh.json");
+  const readRefresh = () => readOptional<Refresh>(refreshFile);
   function snapshot() {
     const state = options.readState();
     const revisions =
@@ -214,8 +224,14 @@ export function publicReviews(options: Options) {
       title: review.title,
       url: `https://zhuanlan.zhihu.com/p/${review.draftId}/edit`,
     });
+    const refresh = readRefresh();
+    const refreshing = refresh?.status === "queued" || refresh?.status === "running";
     return {
+      refresh: refresh ?? null,
       batches: current.pending
+        .filter(
+          (review) => review.kind === "digest" || (!refreshing && refresh?.status !== "failed"),
+        )
         .filter(
           (review) =>
             !current.jobs.some(
@@ -261,7 +277,54 @@ export function publicReviews(options: Options) {
     return list();
   }
 
+  function requestRefresh() {
+    if (!options.articles) throw Error("article queue paused");
+    const previous = readRefresh();
+    if (previous?.status === "queued") return list();
+    if (snapshot().jobs.some((job) => job.kind !== "digest" && job.status === "approved"))
+      return null;
+    options.save(refreshFile, { status: "queued", requestedAt: new Date().toISOString() });
+    return list();
+  }
+
   async function tick() {
+    const refresh = readRefresh();
+    if (refresh?.status === "running") {
+      // Acquiring the shared lock after an interrupted audit allows recovery to be reported.
+      options.save(refreshFile, {
+        ...refresh,
+        status: "failed",
+        finishedAt: new Date().toISOString(),
+      });
+    }
+    if (refresh?.status === "queued") {
+      if (!options.articles) {
+        options.save(refreshFile, {
+          ...refresh,
+          status: "failed",
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      options.save(refreshFile, { ...refresh, status: "running" });
+      try {
+        const result = await options.refresh();
+        options.save(refreshFile, {
+          ...refresh,
+          status: "completed",
+          result,
+          finishedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        options.save(refreshFile, {
+          ...refresh,
+          status: "failed",
+          finishedAt: new Date().toISOString(),
+        });
+        throw error;
+      }
+      return;
+    }
     const current = snapshot();
     const enabled = {
       article: options.articles,
@@ -306,5 +369,5 @@ export function publicReviews(options: Options) {
     }
     save({ ...job, status: published(job, snapshot()) ? "public" : "uncertain" });
   }
-  return { list, approve, tick };
+  return { list, approve, requestRefresh, tick };
 }
