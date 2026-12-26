@@ -33,6 +33,7 @@ import {
   scanArticles,
   WRITING_BUCKET,
 } from "./remnote-zhihu.js";
+import type { DraftTimeConfig } from "./remnote-zhihu-draft-time.js";
 import { hasRedForeground, markedSnapshotContent } from "./remnote-zhihu-native.js";
 import { articleReviewVersion, publicReviews } from "./remnote-zhihu-public-reviews.js";
 import {
@@ -100,6 +101,13 @@ const Config = z
       .optional(),
     requirePreflight: z.boolean().optional(),
     controlledSync: z.boolean().optional(),
+    automaticDraftTime: z
+      .object({
+        columnDocumentRemIds: ColumnIds.min(1),
+        recordingManifestsDirectory: z.string().refine(path.isAbsolute).optional(),
+      })
+      .strict()
+      .optional(),
     seriesWorker: z
       .object({
         host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
@@ -157,6 +165,7 @@ type Config = z.infer<typeof Config>;
 
 const ArticleRemSchema = z.object({
   remId: z.string().min(1),
+  createdAt: z.number().int().positive().optional(),
   title: z.string(),
   headline: z.string().optional(),
   parentRemId: z.string().optional(),
@@ -168,6 +177,7 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  automaticDraftTime?: DraftTimeConfig | undefined;
   secondary?: ArticleBinding;
   columnDocuments?: ColumnDocument[];
   unmatchedColumnDocuments?: string[];
@@ -215,9 +225,10 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
           .parse(
             await search({
               query: title,
-              view: "full",
+              view: "compact",
               contentMode: "none",
-              limit: 150,
+              limit: 50,
+              ...(this.automaticDraftTime ? { timeoutMs: 50_000 } : {}),
               ...(cursor ? { cursor } : {}),
             }),
           );
@@ -1176,6 +1187,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       ? lock(path.join(home, "run.lock"))
       : () => {};
   const remnote = new ArticleRemNoteMcp();
+  remnote.automaticDraftTime = config.automaticDraftTime;
   if (config.unified) remnote.secondary = config.unified.secondary;
   let remnoteConnected = false;
   const reader = async () => {

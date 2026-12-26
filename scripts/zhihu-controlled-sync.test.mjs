@@ -43,6 +43,26 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ it('adds automatic initial draft time only on the next public-article revision',async()=>{
+  const o=await fixture();
+  o.reader.automaticDraftTime={columnDocumentRemIds:['doc']};
+  o.state.receipts[0].source.columnTargets=[{documentRemId:'doc',id:'col',title:'Publication Document'}];
+  o.nodes.get('root').createdAt=Date.parse('2025-11-21T08:00:00Z');
+  o.nodes.get('body').createdAt=Date.parse('2025-11-21T08:42:00Z');
+  o.nodes.set('new',{remId:'new',title:'A later revision block.',parentRemId:'root',createdAt:Date.parse('2025-12-01T08:00:00Z')});
+  const prepare=o.publisher.prepare;
+  o.publisher.prepare=async(rows,stamp,series,date)=>prepare(rows,date??stamp,series);
+  o.decision={direction:'none'};
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.calls.create).toBe(0);
+  expect(o.state.automaticDraftTimes).toBeUndefined();
+  o.decision={direction:'local'};
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.sync.revisions['123'].source.draftCompletedOn).toBe('2025.11.21 16:42');
+  expect(o.sync.revisions['123'].prepared.text).toContain('2025.11.21 16:42');
+  expect(o.state.receipts[0].source.draftCompletedOn).toBeUndefined();
+  expect(o.calls.update).toBe(0);
+ });
  it('updates an existing review even when only the date changes and keeps the date out of the source',async()=>{
   const o=await fixture();
   o.cfg.publishedTagRemId='done';

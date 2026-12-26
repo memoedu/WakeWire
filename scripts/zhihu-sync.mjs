@@ -32,6 +32,7 @@ const helper=async request=>{const result=JSON.parse(await run(cfg.python,[path.
 const publisher=new ZhihuPublisher(cfg,values.apply?'upload':'local');
 publisher.publish=async()=>{throw Error('Directional sync never publishes articles');};
 const reader=new ArticleRemNoteMcp();reader.secondary=cfg.unified?.secondary;
+reader.automaticDraftTime=cfg.automaticDraftTime;
 let lockOwned=false;
 const lock=()=>{const fd=fs.openSync(path.join(home,'run.lock'),'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'directional-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);lockOwned=true;};
 const unlock=()=>{if(lockOwned){fs.unlinkSync(path.join(home,'run.lock'));lockOwned=false;}};
