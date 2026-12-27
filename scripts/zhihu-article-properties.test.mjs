@@ -118,4 +118,19 @@ describe('published article property synchronization',()=>{
   expect(receipt.columnIds).toEqual(['col','other']);
   expect(calls).toEqual([]);
  });
+ it('migrates a verified archived article to the shared published marker without losing its other tags',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  o.cfg.unified={sharedPublishedTagRemId:'shared'};
+  o.cfg.documentRemId='library';receipt.stage='archived';root.parentRemId='col-tag';
+  root.tags=[{tagRemId:'old',name:'已发布'},{tagRemId:'col-tag',name:'Column'},
+   {tagRemId:'public',name:'Public'},{tagRemId:'keep',name:'Keep'}];
+  const read=o.reader.read;
+  o.reader.read=async id=>id==='shared'?{remId:'shared',title:'已发布',parentRemId:'library',remType:'text'}:
+   id==='old'?{remId:'old',title:'已发布',parentRemId:'col-tag',remType:'text'}:read(id);
+  article.copyright_permission='public';article.contributions=[{state:'accepted',column:{id:'col'}}];
+  for(let i=0;i<2;i++)expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
+  expect(root.tags.map(tag=>tag.tagRemId)).toEqual(['public','keep','shared']);
+  expect(receipt.columnIds).toEqual(['col']);
+  expect(calls).toEqual([]);
+ });
 });

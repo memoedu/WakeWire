@@ -33,6 +33,9 @@ type DigestRecord = {
   version: string;
   approvedVersion?: string;
   pinId?: string;
+  publicationMode?: "automatic" | "manual";
+  submittedAt?: string;
+  publishedAt?: string;
 };
 type RefreshResult = {
   reviewed: number;
@@ -52,6 +55,7 @@ type Options = {
   articles: boolean;
   revisions: boolean;
   digests: boolean;
+  digestAutoPublishFrom?: string | undefined;
   readState(): ArticleState;
   save(file: string, value: unknown): void;
   refresh(): Promise<RefreshResult>;
@@ -202,6 +206,9 @@ export function publicReviews(options: Options) {
           title: row.title,
           revision: digestVersion(options.accountId, "digest", row.day, row.draftId, row.version),
           executorVersion: row.version,
+          ...(options.digestAutoPublishFrom && row.day >= options.digestAutoPublishFrom
+            ? { waitingReason: "该日期结束后自动公开，无须手动批准。" }
+            : {}),
         });
       }
     return { pending, state, revisions, digests, jobs };
@@ -240,6 +247,47 @@ export function publicReviews(options: Options) {
     });
     const refresh = readRefresh();
     const refreshing = refresh?.status === "queued" || refresh?.status === "running";
+    const history = current.jobs.map((job) => {
+      const url = published(job, current);
+      const status = url
+        ? "public"
+        : job.status === "submitting" && !fs.existsSync(path.join(options.home, "run.lock"))
+          ? "uncertain"
+          : job.status;
+      return { at: job.approvedAt, row: { ...item(job), status, ...(url ? { url } : {}) } };
+    });
+    for (const row of current.digests) {
+      if (
+        row?.publicationMode !== "automatic" ||
+        !dayPattern.test(row.day) ||
+        !platformId.test(row.draftId) ||
+        !versionPattern.test(row.version) ||
+        row.approvedVersion !== row.version ||
+        current.jobs.some(
+          (job) =>
+            job.kind === "digest" && job.target === row.day && job.executorVersion === row.version,
+        )
+      )
+        continue;
+      const url =
+        row.stage === "published" && row.pinId && platformId.test(row.pinId)
+          ? `https://www.zhihu.com/pin/${row.pinId}`
+          : undefined;
+      if (!url && row.stage !== "submitting") continue;
+      history.push({
+        at: row.publishedAt ?? row.submittedAt ?? row.day,
+        row: {
+          series: label.digest,
+          title: row.title,
+          url: url ?? `https://zhuanlan.zhihu.com/p/${row.draftId}/edit`,
+          status: url
+            ? "public"
+            : fs.existsSync(path.join(options.home, "run.lock"))
+              ? "submitting"
+              : "uncertain",
+        },
+      });
+    }
     return {
       refresh: refresh ?? null,
       ...(current.state.columnIssues?.length ? { columnIssues: current.state.columnIssues } : {}),
@@ -262,18 +310,10 @@ export function publicReviews(options: Options) {
           ...(review.waitingReason ? { waitingReason: review.waitingReason } : {}),
           items: [{ ...item(review), status: "draft" }],
         })),
-      history: current.jobs
-        .sort((a, b) => b.approvedAt.localeCompare(a.approvedAt))
+      history: history
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
         .slice(0, 50)
-        .map((job) => {
-          const url = published(job, current);
-          const status = url
-            ? "public"
-            : job.status === "submitting" && !fs.existsSync(path.join(options.home, "run.lock"))
-              ? "uncertain"
-              : job.status;
-          return { ...item(job), status, ...(url ? { url } : {}) };
-        }),
+        .map(({ row }) => row),
     };
   }
 

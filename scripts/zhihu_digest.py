@@ -1,4 +1,4 @@
-"""One private review per Shanghai day. Only publish-digest can submit a pin."""
+"""One digest per Shanghai day, with exact-version publication and readback."""
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from html import escape
@@ -31,15 +31,20 @@ def numeric(value):
     return value
 
 
+def publication_day(receipt):
+    if receipt.get("legacyArchived") or receipt["stage"] not in ("verified", "archived"):
+        return None
+    epoch = receipt.get("publishedEpoch")
+    require(type(epoch) is int and epoch > 0, "publication_date_unknown")
+    return datetime.fromtimestamp(epoch, SHANGHAI).date()
+
+
 def collect(client, receipts, day, account):
     articles = {}
     for receipt in receipts:
-        if receipt.get("legacyArchived") or receipt["stage"] not in ("verified", "archived"):
+        if publication_day(receipt) != day:
             continue
-        epoch = receipt.get("publishedEpoch")
-        require(type(epoch) is int and epoch > 0, "publication_date_unknown")
-        if datetime.fromtimestamp(epoch, SHANGHAI).date() != day:
-            continue
+        epoch = receipt["publishedEpoch"]
         article_id = numeric(receipt["articleId"])
         url = "https://zhuanlan.zhihu.com/p/" + article_id
         require(receipt.get("url") == url, "article_url_mismatch")
@@ -82,6 +87,7 @@ def verify_pin(client, record):
     require(part.get("title") == record["title"] and normalize(part["content"]) == record["text"]
             and format_structure(part["content"]) == record["format"], "pin_readback")
     record.update(stage="published", url="https://www.zhihu.com/pin/" + pin_id)
+    record.setdefault("publishedAt", datetime.now(SHANGHAI).isoformat())
 
 
 def run_digest_day(client, adapter, request):
@@ -149,11 +155,18 @@ def run_digest_day(client, adapter, request):
             require(matches(read(), prepared), "draft_readback")
         record.update(prepared, stage="review", version=version, editorUrl=link)
         atomic(file, record)
+        start = request.get("autoPublishFrom")
+        if start and date.fromisoformat(start) <= day < now.date():
+            # Reuse the normal exact-version submission and unknown-result fence.
+            # A current-day preview waits until the publication date is closed.
+            return run_digest_day(client, adapter, dict(request, mode="publish-digest", day=key, version=version))
         return {"day": key, "status": "review", "editorUrl": link}
     require(record["stage"] == "review" and record["version"] == version == request.get("version")
             and matches(cloud, prepared) and matches(record, prepared) and record["html"] == prepared["html"],
             "review_version_changed")
-    record.update(stage="submitting", approvedVersion=version)
+    record.update(stage="submitting", approvedVersion=version,
+                  publicationMode="automatic" if request.get("autoPublishFrom") else "manual",
+                  submittedAt=datetime.now(SHANGHAI).isoformat())
     atomic(file, record)
     # pyzhihu-cli wraps the body in one paragraph.
     result = client.create_pin(title=prepared["title"], content=prepared["html"][3:-4])
@@ -166,19 +179,27 @@ def run_digest_day(client, adapter, request):
 
 def run_digest(client, adapter, request):
     if request["mode"] != "digest" or request.get("day"):
-        return run_digest_day(client, adapter, request)
+        return run_digest_day(client, adapter, dict(request, autoPublishFrom=None))
     home = Path(request["home"])
     now = datetime.now(SHANGHAI)
     day = now.date() - timedelta(days=1) if now.hour == 0 else now.date()
     receipts = json.loads((home / "state.json").read_text(encoding="utf8"))["receipts"]
     history = []
-    for file in sorted((home / "digests").glob("????-??-??.json")):
+    days = {file.stem for file in (home / "digests").glob("????-??-??.json")}
+    if request.get("autoPublishFrom"):
+        start = date.fromisoformat(request["autoPublishFrom"])
+        # A missed scheduled run must not lose a day's articles just because
+        # its review record was never created.
+        days.update(published.isoformat() for receipt in receipts
+                    if (published := publication_day(receipt)) and start <= published < day)
+    for key in sorted(days):
         try:
-            old_day = date.fromisoformat(file.stem)
+            old_day = date.fromisoformat(key)
             if old_day >= day:
                 continue
-            old = json.loads(file.read_text(encoding="utf8"))
-            result = run_digest_day(client, adapter, dict(request, day=file.stem))
+            file = home / "digests" / (key + ".json")
+            old = json.loads(file.read_text(encoding="utf8")) if file.exists() else None
+            result = run_digest_day(client, adapter, dict(request, day=key))
             record = json.loads(file.read_text(encoding="utf8"))
             if result["status"] == "published":
                 items = collect(client, receipts, old_day, request["expectedAccountId"])
@@ -187,12 +208,12 @@ def run_digest(client, adapter, request):
                 # verified edit operation for an existing published pin.
                 if not matches(desired, record):
                     result.update(status="published_projection_changed", issue="digest_pin_edit_unavailable")
-            elif result["status"] == "review" and record.get("version") != old.get("version"):
+            elif result["status"] == "review" and old and record.get("version") != old.get("version"):
                 result["status"] = "review-updated"
             history.append(result)
         except Exception as error:
             issue = str(error) if isinstance(error, ValueError) and re.fullmatch(r"digest_[a-z_]+", str(error)) else type(error).__name__
-            history.append(dict(day=file.stem, status="blocked", issue=issue))
+            history.append(dict(day=key, status="blocked", issue=issue))
     atomic(home / "digest-history.json", {"checkedAt": datetime.now(SHANGHAI).isoformat(), "items": history})
     result = run_digest_day(client, adapter, request)
     result["historical"] = history

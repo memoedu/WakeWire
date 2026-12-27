@@ -28,6 +28,7 @@ export interface ArticleReader extends RemNoteReader {
   columnDocuments?: ColumnDocument[];
   unmatchedColumnDocuments?: string[];
   secondary?: ArticleBinding | undefined;
+  sharedPublishedTagRemId?: string | undefined;
   dateTrash?(): Promise<string>;
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
@@ -808,7 +809,12 @@ async function validatePublishedTag(
   tagRemId: string,
 ): Promise<void> {
   const node = await remnote.read(tagRemId);
-  if (node.parentRemId !== documentRemId || node.title !== "已发布" || node.remType === "portal")
+  if (
+    node.remId !== tagRemId ||
+    (tagRemId !== remnote.sharedPublishedTagRemId && node.parentRemId !== documentRemId) ||
+    node.title !== "已发布" ||
+    node.remType === "portal"
+  )
     throw new Error("published tag is not the bound Document's 已发布 node");
 }
 
@@ -867,6 +873,8 @@ export async function expandColumnPublicationMarkers(
   primaryDocumentRemId?: string,
 ): Promise<number> {
   const columns = remnote.columnDocuments ?? [];
+  const shared = remnote.sharedPublishedTagRemId;
+  if (shared) await validatePublishedTag(remnote, primaryDocumentRemId ?? "", shared);
   const containers = new Set(columns.map((column) => column.documentRemId));
   if (primaryDocumentRemId) containers.add(primaryDocumentRemId);
   if (remnote.secondary) containers.add(remnote.secondary.documentRemId);
@@ -886,8 +894,8 @@ export async function expandColumnPublicationMarkers(
       )
         throw new Error("column publication children changed");
       const tags = children.filter((child) => child.title === "已发布");
-      if (tags.length > 1) throw new Error("ambiguous column archive");
-      if (tags[0]) await validatePublishedTag(remnote, parent.remId, tags[0].remId);
+      if (!shared && tags.length > 1) throw new Error("ambiguous column archive");
+      for (const tag of tags) await validatePublishedTag(remnote, parent.remId, tag.remId);
       const unmarked: Array<{ root: ArticleRem; title: string }> = [];
       for (const child of children) {
         if (
@@ -900,7 +908,8 @@ export async function expandColumnPublicationMarkers(
         const root = await remnote.read(child.remId);
         if (root.parentRemId !== parent.remId) throw new Error("column publication root moved");
         if (
-          hasTag(root, tags[0]?.remId) ||
+          hasTag(root, shared) ||
+          tags.some((tag) => hasTag(root, tag.remId)) ||
           articleMarker(root.title) ||
           /^\s*(?:\*\*|__|~~|\*|_)*%{3,}/u.test(root.title)
         )
@@ -988,6 +997,8 @@ export async function scanArticles(
   taggedAwaitingMarker?: number;
 }> {
   const secondary = remnote.secondary;
+  const shared = remnote.sharedPublishedTagRemId;
+  if (shared) await validatePublishedTag(remnote, documentRemId, shared);
   const bindings = new Map<string, string | undefined>([[documentRemId, publishedTagRemId]]);
   if (secondary) {
     if (
@@ -1125,10 +1136,10 @@ export async function scanArticles(
     const root = source.nodes[0] as ArticleNode;
     const documentId =
       source.columnParent?.documentRemId ?? source.archiveBinding?.documentRemId ?? documentRemId;
-    const done =
+    const legacyDone =
       bindings.get(documentId) ??
       (await queueChildren(remnote, documentId)).find((node) => node.title === "已发布")?.remId;
-    if (hasTag(root, done)) continue;
+    if (hasTag(root, shared) || hasTag(root, legacyDone)) continue;
     candidates.push(source);
   }
   const owners = new Map<string, string>();
@@ -1192,9 +1203,18 @@ async function scanBinding(
     throw new Error("column Document changed");
   const direct = await queueChildren(remnote, documentRemId);
   const buckets = direct.filter((node) => node.title === "已发布");
-  if (!publishedTagRemId && buckets.length > 1) throw new Error("ambiguous column archive");
-  const done = publishedTagRemId ?? buckets[0]?.remId;
-  if (done) await validatePublishedTag(remnote, documentRemId, done);
+  const shared = remnote.sharedPublishedTagRemId;
+  if (!shared && !publishedTagRemId && buckets.length > 1)
+    throw new Error("ambiguous column archive");
+  const legacyDone = publishedTagRemId ?? buckets[0]?.remId;
+  const done = shared ?? legacyDone;
+  if (legacyDone && !shared) await validatePublishedTag(remnote, documentRemId, legacyDone);
+  const isDone = (node: ArticleRem) =>
+    hasTag(node, done) ||
+    hasTag(node, legacyDone) ||
+    Boolean(
+      shared && buckets.some((bucket) => bucket.remType !== "portal" && hasTag(node, bucket.remId)),
+    );
   const writing = direct.filter((node) => node.title === WRITING_BUCKET);
   if (writing.length > 1 || writing[0]?.remType === "portal")
     throw new Error("invalid 撰写中 bucket in the bound Document");
@@ -1227,7 +1247,7 @@ async function scanBinding(
           articleMarker(source.nodes[0]?.title ?? "") !== marker
         )
           throw new Error("article source changed during scan");
-        if (hasTag(source.nodes[0] as ArticleNode, done)) {
+        if (isDone(source.nodes[0] as ArticleNode)) {
           // A published tag prevents a second first publication. Only a marked
           // Document can be a candidate for promoting an existing public draft.
           if (marker === "%" && documentSource(source)) promotions.push(source);
@@ -1270,7 +1290,7 @@ async function scanBinding(
             node.remType === "document" &&
             articleMarker(node.title) &&
             hasTag(node, documentRemId) &&
-            !hasTag(node, done),
+            !isDone(node),
         )
         .map((node) => node.remId),
     );
@@ -1278,7 +1298,7 @@ async function scanBinding(
     taggedAwaitingMarker = [...tagged.values()].filter(
       (node) =>
         hasTag(node, documentRemId) &&
-        !hasTag(node, done) &&
+        !isDone(node) &&
         node.remType === "document" &&
         !articleMarker(node.title),
     ).length;
@@ -1324,7 +1344,7 @@ async function scanBinding(
           !documentSource(source) ||
           !articleMarker(root.title) ||
           !hasTag(root, documentRemId) ||
-          hasTag(root, done)
+          isDone(root)
         )
           throw new Error("tag source changed during scan");
         source.tagTrigger = { triggerTagRemId: documentRemId, publishedTagRemId: done };
@@ -1442,6 +1462,7 @@ export async function archiveArticle(
 ): Promise<void> {
   if (receipt.stage !== "verified") throw new Error("publication has not been verified");
   const source = receipt.source;
+  const shared = remnote.sharedPublishedTagRemId;
   let boundPublishedTag = primaryPublishedTagRemId;
   if (source.archiveBinding) {
     const binding = remnote.secondary;
@@ -1452,7 +1473,7 @@ export async function archiveArticle(
       (await remnote.read(binding.documentRemId)).remType !== "document"
     )
       throw new Error("secondary archive binding changed");
-    await validatePublishedTag(remnote, binding.documentRemId, binding.publishedTagRemId);
+    await validatePublishedTag(remnote, binding.documentRemId, shared ?? binding.publishedTagRemId);
     documentRemId = binding.documentRemId;
     boundPublishedTag = binding.publishedTagRemId;
   }
@@ -1488,11 +1509,12 @@ export async function archiveArticle(
   const external = source.tagTrigger;
   if (external && external.triggerTagRemId !== documentRemId)
     throw new Error("external tag route changed");
-  if (external && !external.publishedTagRemId && !parent && !boundPublishedTag)
+  if (external && !external.publishedTagRemId && !parent && !boundPublishedTag && !shared)
     throw new Error("unbound external archive");
   if (
     external?.publishedTagRemId &&
     boundPublishedTag &&
+    !shared &&
     external.publishedTagRemId !== boundPublishedTag
   )
     throw new Error("published tag binding changed");
@@ -1512,19 +1534,26 @@ export async function archiveArticle(
       throw new Error("source moved after publication; archive paused");
   }
   const publishedTagRemId =
+    shared ??
     external?.publishedTagRemId ??
     boundPublishedTag ??
     (await ensureArticleBucket(remnote, documentRemId, "已发布"));
   await validatePublishedTag(remnote, documentRemId, publishedTagRemId);
+  const previousPublishedTag =
+    shared && external?.publishedTagRemId !== shared ? external?.publishedTagRemId : undefined;
+  if (previousPublishedTag && hasTag(root, previousPublishedTag))
+    await validatePublishedTag(remnote, documentRemId, previousPublishedTag);
   if (
     external &&
     !legacyPlaced &&
     !hasTag(root, external.triggerTagRemId) &&
-    !hasTag(root, publishedTagRemId)
+    !hasTag(root, publishedTagRemId) &&
+    !hasTag(root, previousPublishedTag)
   )
     throw new Error("external trigger removed before completion");
   const otherTags = [...(original.tags ?? []), ...(root.tags ?? [])].filter(
-    (tag) => ![external?.triggerTagRemId, publishedTagRemId].includes(tag.tagRemId),
+    (tag) =>
+      ![external?.triggerTagRemId, publishedTagRemId, previousPublishedTag].includes(tag.tagRemId),
   );
   const verified = (snapshot: ArticleSource) =>
     snapshot.fingerprint === source.fingerprint &&
@@ -1536,12 +1565,15 @@ export async function archiveArticle(
   const added = await sourceSnapshot(remnote, source);
   if (!verified(added) || !hasTag(added.nodes[0] as ArticleNode, publishedTagRemId))
     throw new Error("published tag readback mismatch");
-  if (external && hasTag(added.nodes[0] as ArticleNode, external.triggerTagRemId))
-    await remnote.updateTags(source.remId, [], [external.triggerTagRemId]);
+  const obsolete = [external?.triggerTagRemId, previousPublishedTag].filter((id): id is string =>
+    Boolean(id && id !== publishedTagRemId && hasTag(added.nodes[0] as ArticleNode, id)),
+  );
+  if (obsolete.length) await remnote.updateTags(source.remId, [], obsolete);
   const switched = await sourceSnapshot(remnote, source);
   if (
     !verified(switched) ||
     !hasTag(switched.nodes[0] as ArticleNode, publishedTagRemId) ||
+    hasTag(switched.nodes[0] as ArticleNode, previousPublishedTag) ||
     (external && hasTag(switched.nodes[0] as ArticleNode, external.triggerTagRemId))
   )
     throw new Error("trigger tag removal readback mismatch");
@@ -1552,6 +1584,7 @@ export async function archiveArticle(
     !verified(final) ||
     final.nodes[0]?.title !== cleared ||
     !hasTag(final.nodes[0] as ArticleNode, publishedTagRemId) ||
+    hasTag(final.nodes[0] as ArticleNode, previousPublishedTag) ||
     (external && hasTag(final.nodes[0] as ArticleNode, external.triggerTagRemId))
   )
     throw new Error("publication tag completion readback mismatch");
