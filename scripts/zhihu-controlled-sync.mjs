@@ -37,6 +37,7 @@ export async function auditControlled(o){
  const {state,sync,publisher,reader,cfg,slot}=o;
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[];
+ let pulled=0;
  const readOnly=read=>retrySyncRead(read,o.readPause);
  const report=(id,title,status,issue,draftId)=>reports.push({articleId:id,sourceRemId:entries.find(e=>e.id===id)?.source.remId,title,status,issues:issue?[issue]:[],publicationSlot:slot,...(draftId?{editorUrl:`https://zhuanlan.zhihu.com/p/${draftId}/edit`}:{}),url:`https://zhuanlan.zhihu.com/p/${id}`});
  const scan=await readOnly(()=>scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId,state));
@@ -173,7 +174,7 @@ export async function auditControlled(o){
      const changed=new Map(decision.pullPlan.changes.map(n=>[n.id,n]));
      for(const old of source.nodes){const actual=fresh.nodes.find(n=>n.remId===old.remId);assert(same(actual.richText,changed.get(old.remId)?.runs??old.richText),'sync_merge_readback_mismatch');assert.equal(actual.parentRemId,old.parentRemId);}
     }
-    source=fresh;sync.operations[item.id].stage='pull-verified';o.saveSync();
+    source=fresh;sync.operations[item.id].stage='pull-verified';o.saveSync();pulled++;
    }
    title=source.nodes[0].text;
    if(decision.direction==='remote'||decision.direction==='converged'){
@@ -251,7 +252,7 @@ export async function auditControlled(o){
   }
  }
  state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:reports,issues:reports.filter(r=>r.status==='blocked').length};
- o.saveState();return {checked:reports.length,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
+ o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
 }
 
 export async function publishControlled(o){

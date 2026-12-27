@@ -41,6 +41,18 @@ class SyncModelTests(unittest.TestCase):
         self.assertEqual(plan['nodes'][1]['id'],'b')
         self.assertEqual(plan['nodes'][1]['parentId'],'a')
         self.assertTrue(plan['nodes'][1]['contentChanged'])
+    def test_new_lifted_cards_preserve_order_and_do_not_capture_following_list(self):
+        old=source([('a','root',1,'Intro'),('b','a',2,'Detail'),('c','root',1,'Next')])
+        card=lambda title,url:f'<a data-draft-type="link-card" data-draft-node="block" href="{url}">{title}</a>'
+        html='<ul><li>Intro</li></ul>'+card('One','https://example.org/one')+card('Two','https://example.org/two')+'<ul><ul><li>Detail</li></ul><li>Next</li></ul>'
+        plan=plan_article(old,html)
+        self.assertEqual([(r['id'],r['parentId'],r['depth']) for r in plan['nodes']], [('a','root',1),('new:1','a',2),('new:2','a',2),('b','a',2),('c','root',1)])
+        self.assertEqual(plan['nodes'][1]['runs'],[{'type':'link','url':'https://example.org/one','children':[{'text':'One'}]}])
+        self.assertEqual(plan['retainedIds'],3)
+    def test_leading_lifted_card_is_a_root_child(self):
+        old=source([('a','root',1,'Intro')])
+        plan=plan_article(old,'<a data-draft-type="link-card" data-draft-node="block" href="https://example.org">Link</a><ul><li>Intro</li></ul>')
+        self.assertEqual([(r['parentId'],r['depth']) for r in plan['nodes']],[('root',1),('root',1)])
     def test_unhandled_media_fails_before_any_write(self):
         with self.assertRaisesRegex(ValueError,'media'):
             rows_from_html('<ul><li>Text<img src="https://example.org/photo.png"/></li></ul>')

@@ -138,15 +138,27 @@ def plan_article(source,remote_body):
         rem_id=old['remId'] if old else 'new:'+str(j)
         depth=row['depth']
         if row['kind']=='card':
-            if not old:raise ValueError('sync_new_lifted_card_parent_unknown')
-            depth=old['depth'];parent=old['parentRemId']
+            if old:
+                depth=old['depth'];parent=old['parentRemId']
+            elif nodes and nodes[-1]['kind']=='card':
+                # Adjacent lifted cards share the same outline parent.
+                depth=nodes[-1]['depth'];parent=nodes[-1]['parentId']
+            elif nodes:
+                # Zhihu lifts standalone link cards outside the native list. Attach
+                # a newly inserted card to the preceding visible outline node.
+                depth=nodes[-1]['depth']+1;parent=nodes[-1]['id']
+            else:
+                depth=1;parent=source['remId']
         else:
             parent=stack.get(depth-1)
             if parent is None:
                 if old and old['depth']==depth:parent=old['parentRemId']
                 else:raise ValueError('sync_parent_ambiguous')
         if depth<1:raise ValueError('sync_paragraph_parent_ambiguous')
-        stack={d:v for d,v in stack.items() if d<depth};stack[depth]=rem_id
+        # A lifted card is a leaf and cannot capture the following explicit list
+        # items as children. Keep the enclosing outline stack for those items.
+        if row['kind']!='card' or old:
+            stack={d:v for d,v in stack.items() if d<depth};stack[depth]=rem_id
         # Unchanged source atoms (including internal references) stay byte-preserved.
         content_changed=old is not None and signature(row['runs'])!=signature(old['richText'],old.get('inlineRefs'))
         item={**row,'depth':depth,'id':rem_id,'parentId':parent,'oldId':old['remId'] if old else None,

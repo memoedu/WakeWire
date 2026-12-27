@@ -936,6 +936,8 @@ async function controlledHook(
   updated?: number;
   checked?: number;
   synchronized?: number;
+  pulled?: number;
+  issues?: number;
   revisions?: number;
   promotionSlotConsumed?: boolean;
   updates?: Array<{ id: string; title: string; url: string; kind: string }>;
@@ -1162,7 +1164,14 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       refresh: async () => {
         await main(["audit", configFile], true);
         return z
-          .object({ reviewed: z.number(), approved: z.number(), blocked: z.number() })
+          .object({
+            reviewed: z.number(),
+            approved: z.number(),
+            blocked: z.number(),
+            synchronization: z
+              .object({ checked: z.number(), pulled: z.number().optional(), issues: z.number() })
+              .optional(),
+          })
           .parse(JSON.parse(fs.readFileSync(path.join(home, "last-run.json"), "utf8")));
       },
       execute: (command, target, version) => main([command, configFile, target, version], true),
