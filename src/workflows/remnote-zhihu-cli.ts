@@ -1309,11 +1309,18 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       console.log(JSON.stringify(review.list()));
       return;
     }
-    if (sourceRemId !== "approve" && sourceRemId !== "tick" && sourceRemId !== "refresh")
+    if (
+      sourceRemId !== "approve" &&
+      sourceRemId !== "approve-many" &&
+      sourceRemId !== "tick" &&
+      sourceRemId !== "refresh"
+    )
       throw Error("invalid_public_reviews_action");
     const release = lock(path.join(home, "run.lock"));
     try {
       if (sourceRemId === "approve") console.log(JSON.stringify(review.approve(articleId ?? "")));
+      else if (sourceRemId === "approve-many")
+        console.log(JSON.stringify(review.approveMany(JSON.parse(fs.readFileSync(0, "utf8")))));
       else if (sourceRemId === "refresh") console.log(JSON.stringify(review.requestRefresh()));
       else await review.tick();
     } finally {

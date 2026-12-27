@@ -333,6 +333,42 @@ export function publicReviews(options: Options) {
     return list();
   }
 
+  function approveMany(versions: unknown) {
+    if (
+      !Array.isArray(versions) ||
+      !versions.length ||
+      !versions.every((version) => typeof version === "string" && versionPattern.test(version)) ||
+      new Set(versions).size !== versions.length
+    )
+      return null;
+    const current = snapshot();
+    const available = new Set(list().batches.map((batch) => batch.revision));
+    const pending: Review[] = [];
+    // Validate the complete visible selection before persisting any approval.
+    // The caller holds the same lock used by individual approvals and execution.
+    for (const version of versions) {
+      const existing = current.jobs.find(
+        (job) => job.revision === version && job.status !== "blocked",
+      );
+      if (existing) {
+        if (existing.kind === "digest") return null;
+        continue;
+      }
+      const review = current.pending.find((row) => row.revision === version);
+      if (!review || review.kind === "digest" || review.waitingReason || !available.has(version))
+        return null;
+      pending.push(review);
+    }
+    const approvedAt = Date.now();
+    for (const [index, review] of pending.entries())
+      save({
+        ...review,
+        status: "approved",
+        approvedAt: new Date(approvedAt + index).toISOString(),
+      });
+    return list();
+  }
+
   function requestRefresh() {
     if (!options.articles) throw Error("article queue paused");
     const previous = readRefresh();
@@ -427,5 +463,5 @@ export function publicReviews(options: Options) {
     }
     save({ ...job, status: published(job, snapshot()) ? "public" : "uncertain" });
   }
-  return { list, approve, requestRefresh, tick };
+  return { list, approve, approveMany, requestRefresh, tick };
 }

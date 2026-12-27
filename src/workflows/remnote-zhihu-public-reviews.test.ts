@@ -197,6 +197,55 @@ it("shows a scheduled digest without manual approval and reads back its automati
   });
 });
 
+it("approves all exact article versions at once, including a public draft, without approving digests or stale versions", async () => {
+  const f = fixture();
+  const executorVersion = "b".repeat(64);
+  f.write(path.join(f.home, "sync-state.json"), {
+    revisions: {
+      "33": {
+        articleId: "33",
+        previewId: "44",
+        prepared: { title: "Public draft (draft)" },
+        stage: "approved",
+        version: executorVersion,
+      },
+    },
+  });
+  const dir = path.join(f.home, "digests");
+  fs.mkdirSync(dir);
+  f.write(path.join(dir, "2026-12-21.json"), {
+    account: "author",
+    day: "2026-12-21",
+    title: "Daily",
+    draftId: "55",
+    stage: "review",
+    version: "c".repeat(64),
+  });
+  const batches = f.queue.list().batches;
+  const article = batches.find((batch) => batch.items[0]?.title === "Article")?.revision;
+  const draft = batches.find((batch) => batch.items[0]?.title === "Public draft (draft)")?.revision;
+  const digest = batches.find((batch) => batch.items[0]?.title === "Daily")?.revision;
+  if (!article || !draft || !digest) throw Error("missing batch");
+  for (const invalid of [
+    [article, "f".repeat(64)],
+    [article, article],
+    [article, digest],
+  ]) {
+    expect(f.queue.approveMany(invalid)).toBeNull();
+    expect(f.queue.list().history).toHaveLength(0);
+  }
+  const approved = f.queue.approveMany([article, draft]);
+  expect(approved?.history.map((row) => row.status)).toEqual(["approved", "approved"]);
+  expect(f.queue.approveMany([article, draft])?.history).toHaveLength(2);
+  expect(f.queue.list().batches.map((batch) => batch.items[0]?.title)).toEqual(["Daily"]);
+  await f.queue.tick();
+  await f.queue.tick();
+  expect(f.execute.mock.calls).toEqual([
+    ["publish-now", "source", article],
+    ["publish-revision", "33", executorVersion],
+  ]);
+});
+
 it("queues a draft-only refresh, replaces the version, and rejects old approval", async () => {
   const f = fixture();
   const old = f.version();
