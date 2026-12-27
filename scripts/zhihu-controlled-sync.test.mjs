@@ -325,6 +325,15 @@ describe('controlled article sync ownership and recovery',()=>{
   const o=await fixture();await auditControlled(o);o.decision={direction:'none'};o.nodes.get('body').title='Original independently checked body.';
   await auditControlled(o);expect(o.sync.revisions['123'].stage).toBe('cancelled');await publishControlled(o);expect(o.calls.update).toBe(0);
  });
+ it('leaves the known whitespace-trimmed creation to the dedicated draft recovery guard',async()=>{
+  const o=await fixture();
+  Object.assign(o.nodes.get('root'),{title:'%Original title ',parentRemId:'doc'});
+  const [source]=(await runtime.scanArticles(o.reader,'doc')).sources;
+  o.state.receipts=[];o.state.drafts=[{source,draftId:'123',title:'Original title ',reviewMode:'automatic',status:'creating'}];
+  o.publisher.syncModel=async()=>{throw Error('controlled sync must not bootstrap an incomplete draft');};
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.state.drafts[0].status).toBe('creating');expect(o.calls.create).toBe(0);expect(o.calls.write).toBe(0);
+ });
  it('does not bootstrap a common baseline from a cloud draft with unchecked author edits',async()=>{
   const o=await fixture();await auditControlled(o);const r=o.sync.revisions['123'],d=o.drafts.get(r.previewId);
   o.state.receipts=[];o.state.drafts=[{...r.prepared,draftId:r.previewId,status:'ready',source:r.source}];d.text='Unchecked edit';

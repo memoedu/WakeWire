@@ -55,6 +55,11 @@ export async function auditControlled(o){
    if(['creating','writing','submitting','published'].includes(pending?.stage)){
     throw Error(pending.issue??'sync_unknown_revision_result');
    }
+   // A known draft whose title was trimmed by the editor is recovered by the
+   // existing draft writer, which verifies the full previous body and format.
+   if(!item.published&&item.draft.status==='creating'&&item.draft.title!==item.draft.title.trim()){
+    report(item.id,title,'unchanged',undefined,item.id);continue;
+   }
    const waitingForFinal=item.published&&isPublicationDraft(item.source);
    let promotion=waitingForFinal&&item.receipt.stage==='archived'?promotions.get(item.source.remId):undefined;
    // External public drafts now remain in place with their verified published tag.
