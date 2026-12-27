@@ -85,6 +85,9 @@ def main(request):
     cfg=json.loads(Path(request['configFile']).read_text(encoding='utf-8-sig')) if request.get('configFile') else {'cookieSnapshot':request['snapshotPath'],'accountId':request['expectedAccountId']}
     with adapter.load_client(cfg['cookieSnapshot']) as client:
         if client.get_self_info()['id']!=cfg['accountId']:raise ValueError('sync_account_changed')
+        if action=='change-property':
+            from zhihu_article_properties import change_property
+            return change_property(client,adapter,cfg['accountId'],request['id'],request['change'],request['expected'])
         if action=='read-article':
             article_id=request['id']
             if not re.fullmatch(r'\d+',article_id):raise ValueError('sync_invalid_article_id')

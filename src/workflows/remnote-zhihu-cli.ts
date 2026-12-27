@@ -101,6 +101,13 @@ const Config = z
       .optional(),
     requirePreflight: z.boolean().optional(),
     controlledSync: z.boolean().optional(),
+    articlePropertyTags: z
+      .object({
+        pinned: ColumnId,
+        permission: z.object({ public: ColumnId, need_review: ColumnId, reserved: ColumnId }),
+      })
+      .refine((tags) => new Set([tags.pinned, ...Object.values(tags.permission)]).size === 4)
+      .optional(),
     automaticDraftTime: z
       .object({
         columnDocumentRemIds: ColumnIds.min(1),
@@ -797,6 +804,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     firstPublishedAt?: string,
     seriesLabel?: string,
     draftCompletedOn?: string,
+    legacyFooter = false,
   ): Promise<{
     title: string;
     html: string;
@@ -816,9 +824,9 @@ export class ZhihuPublisher implements ArticlePublisher {
     );
     const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
       nodes: projection.nodes,
-      ...(draftCompletedOn && this.config.unified ? { draftCompletedOn } : {}),
-      ...(firstPublishedAt && !this.config.unified ? { firstPublishedAt } : {}),
-      ...(seriesLabel && !this.config.unified ? { seriesLabel } : {}),
+      ...(draftCompletedOn && this.config.unified && !legacyFooter ? { draftCompletedOn } : {}),
+      ...(firstPublishedAt && (!this.config.unified || legacyFooter) ? { firstPublishedAt } : {}),
+      ...(seriesLabel && (!this.config.unified || legacyFooter) ? { seriesLabel } : {}),
       ...(this.config.aiGeneratedTagRemId
         ? { aiGeneratedTagRemId: this.config.aiGeneratedTagRemId }
         : {}),

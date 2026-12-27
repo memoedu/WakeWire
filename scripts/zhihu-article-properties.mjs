@@ -1,0 +1,109 @@
+/** Three-way synchronization of public article settings and exact RemNote tags. */
+import assert from 'node:assert/strict';
+
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const columnsOf=article=>[...new Set((article.contributions??[])
+ .filter(item=>item.state==='accepted')
+ .map(item=>String(item.column?.url_token||item.column?.id||'')).filter(Boolean))].sort();
+const settingsOf=article=>({
+ permission:article.copyright_permission,
+ pinned:({topped:true,untopped:false})[article.activity_topping_info?.state]??null,
+ columns:columnsOf(article),
+});
+
+function resolve(local,remote,previous,initial){
+ if(previous===undefined)return initial;
+ if(local===remote)return local;
+ if(local===previous)return remote;
+ if(remote===previous)return local;
+ throw Error('sync_article_property_conflict');
+}
+
+export async function syncArticleProperties(o,receipt,article){
+ const {cfg,reader,publisher,sync}=o;
+ const bindings=cfg.articlePropertyTags;
+ if(!bindings)return {article,issues:[]};
+ assert.equal(String(article.id),receipt.articleId);
+ assert.equal(article.author?.id,cfg.accountId);
+ assert.equal(article.state,'published');
+ assert(reader.updateTags,'sync_article_tags_unavailable');
+ const sourceId=receipt.source.remId;
+ const root=await reader.read(sourceId);
+ assert.equal(root.remId,sourceId,'sync_article_tag_identity_changed');
+ const existing=new Set((root.tags??[]).map(tag=>tag.tagRemId));
+ const permissions=Object.entries(bindings.permission);
+ const selected=permissions.filter(([,id])=>existing.has(id));
+ assert(selected.length<=1,'sync_article_copyright_tags_conflict');
+ let current=settingsOf(article);
+ assert(permissions.some(([value])=>value===current.permission),'sync_article_copyright_state_unknown');
+ sync.properties??={};
+ const previous=sync.properties[receipt.articleId];
+ const localPermission=selected[0]?.[0]??'public';
+ const desiredPermission=resolve(localPermission,current.permission,previous?.permission,localPermission);
+ const pinTag=existing.has(bindings.pinned);
+ let desiredPin=current.pinned===null?null:resolve(pinTag,current.pinned,previous?.pinned??undefined,pinTag||current.pinned);
+ const issues=[];
+ if(pinTag&&desiredPin===null)issues.push('sync_article_pin_state_unknown');
+ const columnBindings=reader.columnDocuments??[];
+ const priorColumns=previous?.columns??{};
+ const desiredColumns={};
+ for(const column of columnBindings){
+  const local=existing.has(column.documentRemId)||root.parentRemId===column.documentRemId;
+  const remote=current.columns.includes(column.id);
+  desiredColumns[column.id]=root.parentRemId===column.documentRemId
+   ?true:resolve(local,remote,priorColumns[column.id],local||remote);
+ }
+ const changes=[];
+ if(desiredPermission!==current.permission)changes.push({field:'permission',value:desiredPermission});
+ for(const [column,value] of Object.entries(desiredColumns))
+  if(current.columns.includes(column)!==value)changes.push({field:'column',column,value});
+ for(const change of changes){
+  current=await publisher.syncModel('change-property',{id:receipt.articleId,change,expected:current});
+ }
+ let pinAttempted=false;
+ if(desiredPin!==null&&desiredPin!==current.pinned){
+  if(desiredPin&&o.multiplePinTags)issues.push('sync_article_multiple_pin_tags');
+  else{
+   pinAttempted=true;
+   try{
+    current=await publisher.syncModel('change-property',{id:receipt.articleId,change:{field:'pinned',value:desiredPin},expected:current});
+   }catch(error){
+    const actual=await publisher.syncModel('read-article',{id:receipt.articleId});
+    current=settingsOf(actual);
+    if(current.pinned!==desiredPin)issues.push(error instanceof Error&&error.message.includes('sync_article_pin_forbidden')
+     ?'sync_article_pin_forbidden':'sync_article_pin_unconfirmed');
+   }
+  }
+ }
+ const fresh=changes.length||pinAttempted?await publisher.syncModel('read-article',{id:receipt.articleId}):article;
+ assert(equal(settingsOf(fresh),current),'sync_article_property_readback_mismatch');
+ const desiredTags=new Set([bindings.permission[desiredPermission]]);
+ if(issues.length)desiredPin=null;
+ if(desiredPin===true)desiredTags.add(bindings.pinned);
+ for(const column of columnBindings)if(desiredColumns[column.id])desiredTags.add(column.documentRemId);
+ const ownedTags=new Set([...permissions.map(([,id])=>id),...columnBindings.map(column=>column.documentRemId)]);
+ if(desiredPin!==null)ownedTags.add(bindings.pinned);
+ const add=[...desiredTags].filter(id=>!existing.has(id));
+ const remove=[...ownedTags].filter(id=>existing.has(id)&&!desiredTags.has(id));
+ if(add.length||remove.length){
+  const before=await reader.read(sourceId);
+  assert(equal((before.tags??[]).map(tag=>tag.tagRemId).sort(),[...existing].sort()),'sync_article_tags_changed_before_write');
+  await reader.updateTags(sourceId,add,remove);
+  const after=await reader.read(sourceId);
+  const actual=new Set((after.tags??[]).map(tag=>tag.tagRemId));
+  assert(add.every(id=>actual.has(id))&&remove.every(id=>!actual.has(id))
+   &&[...existing].filter(id=>!remove.includes(id)).every(id=>actual.has(id)),'sync_article_tags_readback_mismatch');
+ }
+ sync.properties[receipt.articleId]={permission:desiredPermission,pinned:desiredPin,columns:desiredColumns};
+ receipt.columnIds=current.columns;
+ if(!current.columns.includes(receipt.columnId))receipt.columnId=current.columns[0]??'';
+ if(reader.columnDocuments){
+  receipt.source.columnTargets=columnBindings.filter(column=>current.columns.includes(column.id));
+  const physical=columnBindings.find(column=>column.documentRemId===root.parentRemId);
+  if(physical)receipt.source.columnParent=physical;
+  else if(!receipt.source.nestedParentRemId)delete receipt.source.columnParent;
+ }
+ o.saveState();
+ o.saveSync();
+ return {article:fresh,issues};
+}

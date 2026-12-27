@@ -13,7 +13,8 @@ def reconcile(request,project,body):
     baseline={n['remId']:n for n in base['nodes']};actual={n['remId']:n for n in local['nodes']}
     def conflict(code,ids=None):return {'direction':'conflict','code':code,'nodeIds':ids or []}
     red=set(local.get('omittedRedRemIds',[]))
-    # Physical removals still require review. The reader explicitly identifies each red subtree root.
+    # Physical source removals may be rendered into a reviewed public revision
+    # when the remote body is unchanged. Never apply them to RemNote.
     for node in base['nodes']:
         if node.get('parentRemId') in red:
             red.add(node['remId'])
@@ -22,12 +23,13 @@ def reconcile(request,project,body):
         if node.get("parentRemId") in split:
             split.add(node["remId"])
     missing=sorted(set(baseline)-set(actual)-red-split)
-    if missing:return conflict('sync_source_deletion_requires_review',missing)
     changed={rid for rid,n in actual.items() if rid not in baseline or atom(n,rid==local['remId'],local.get('aiGeneratedTagRemId'))!=atom(baseline[rid],rid==base['remId'],base.get('aiGeneratedTagRemId'))}
     shape=lambda source:[(n['remId'],n.get('parentRemId') if n['depth'] else None,n['depth']) for n in source['nodes']]
     local_changed=bool(changed) or shape(base)!=shape(local)
     old_html,_=body(before);html,_=body(remote)
     remote_changed=before['title']!=remote['title'] or normalize(old_html)!=normalize(html) or format_structure(old_html)!=format_structure(html)
+    if missing and (remote_changed or not request.get('allowSourceRemoval')):
+        return conflict('sync_source_deletion_requires_review',missing)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
     if any(n.get('nestedDocumentRef') for n in [*base['nodes'],*local['nodes']]):return conflict('sync_nested_document_remote_edit_requires_review')
     if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')

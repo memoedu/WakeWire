@@ -55,6 +55,10 @@ class MergeTests(unittest.TestCase):
     def test_deletion_is_never_automatic(self):
         r=fixture();r['source']['nodes'].pop()
         self.assertEqual(main(r)['code'],'sync_source_deletion_requires_review')
+        r['allowSourceRemoval']=True
+        self.assertEqual(main(r)['direction'],'local')
+        r['article']['title']='Independently edited public title'
+        self.assertEqual(main(r)['code'],'sync_source_deletion_requires_review')
         r=fixture();r['article']['content']=r['article']['content'].replace('<li>The stopping rule limits comparison.</li>','')
         self.assertEqual(main(r)['direction'],'conflict')
     def test_remote_structure_and_local_change_require_review(self):
