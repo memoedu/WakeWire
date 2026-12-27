@@ -54,4 +54,29 @@ describe('published article property synchronization',()=>{
   expect(root.tags.map(x=>x.tagRemId)).toContain('public');
   expect(receipt.columnIds).toEqual(['col']);
  });
+ it('retains a deferred local pin while permitting a remote pin to be read back',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  o.cfg.articlePropertyTags.pinWritesEnabled=false;
+  const result=await syncArticleProperties(o,receipt,article);
+  expect(result.issues).toEqual([]);
+  expect(o.sync.properties[receipt.articleId].pinDeferred).toBe(true);
+  expect(calls.map(change=>change.field)).not.toContain('pinned');
+  expect(root.tags.map(tag=>tag.tagRemId)).toContain('pin');
+  article.activity_topping_info.state='topped';
+  expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
+  expect(o.sync.properties[receipt.articleId].pinned).toBe(true);
+ });
+ it('maps an existing remote column to its local tag and propagates an explicit tag removal',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  root.tags=[];
+  article.copyright_permission='public';
+  article.contributions=[{state:'accepted',column:{id:'col'}}];
+  expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
+  expect(calls).toEqual([]);
+  expect(root.tags.map(tag=>tag.tagRemId)).toContain('col-tag');
+  root.tags=root.tags.filter(tag=>tag.tagRemId!=='col-tag');
+  await syncArticleProperties(o,receipt,article);
+  expect(calls).toEqual([{field:'column',column:'col',value:false}]);
+  expect(receipt.columnIds).toEqual([]);
+ });
 });

@@ -60,9 +60,10 @@ export async function syncArticleProperties(o,receipt,article){
  for(const change of changes){
   current=await publisher.syncModel('change-property',{id:receipt.articleId,change,expected:current});
  }
- let pinAttempted=false;
+ let pinAttempted=false,pinDeferred=false;
  if(desiredPin!==null&&desiredPin!==current.pinned){
-  if(desiredPin&&o.multiplePinTags)issues.push('sync_article_multiple_pin_tags');
+  if(bindings.pinWritesEnabled===false)pinDeferred=true;
+  else if(desiredPin&&o.multiplePinTags)issues.push('sync_article_multiple_pin_tags');
   else{
    pinAttempted=true;
    try{
@@ -78,7 +79,7 @@ export async function syncArticleProperties(o,receipt,article){
  const fresh=changes.length||pinAttempted?await publisher.syncModel('read-article',{id:receipt.articleId}):article;
  assert(equal(settingsOf(fresh),current),'sync_article_property_readback_mismatch');
  const desiredTags=new Set([bindings.permission[desiredPermission]]);
- if(issues.length)desiredPin=null;
+ if(issues.length||pinDeferred)desiredPin=null;
  if(desiredPin===true)desiredTags.add(bindings.pinned);
  for(const column of columnBindings)if(desiredColumns[column.id])desiredTags.add(column.documentRemId);
  const ownedTags=new Set([...permissions.map(([,id])=>id),...columnBindings.map(column=>column.documentRemId)]);
@@ -94,7 +95,7 @@ export async function syncArticleProperties(o,receipt,article){
   assert(add.every(id=>actual.has(id))&&remove.every(id=>!actual.has(id))
    &&[...existing].filter(id=>!remove.includes(id)).every(id=>actual.has(id)),'sync_article_tags_readback_mismatch');
  }
- sync.properties[receipt.articleId]={permission:desiredPermission,pinned:desiredPin,columns:desiredColumns};
+ sync.properties[receipt.articleId]={permission:desiredPermission,pinned:desiredPin,columns:desiredColumns,...(pinDeferred?{pinDeferred:true}:{})};
  receipt.columnIds=current.columns;
  if(!current.columns.includes(receipt.columnId))receipt.columnId=current.columns[0]??'';
  if(reader.columnDocuments){

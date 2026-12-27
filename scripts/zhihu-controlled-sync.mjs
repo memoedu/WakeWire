@@ -50,10 +50,11 @@ export async function auditControlled(o){
  const entries=[...state.receipts.filter(r=>(!r.legacyArchived||cfg.unified)&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
   ...(state.drafts??[]).filter(d=>d.draftId&&d.status!=='published'&&!completed.has(d.source.remId)&&d.reviewMode==='automatic'&&eligible.has(d.source.remId)).map(d=>({id:d.draftId,source:d.source,published:false,draft:d}))]
   .filter(item=>!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)));
- if(cfg.articlePropertyTags){
-  const tagged=await reader.tagged(cfg.articlePropertyTags.pinned);
-  if(tagged.truncated||tagged.hasMore)throw Error('sync_article_pin_tags_incomplete');
-  o.multiplePinTags=tagged.results.filter(row=>completed.has(row.remId)).length>1;
+ if(cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
+  try{
+   const tagged=await readOnly(()=>reader.tagged(cfg.articlePropertyTags.pinned));
+   o.multiplePinTags=Boolean(tagged.truncated||tagged.hasMore||tagged.results.filter(row=>completed.has(row.remId)).length>1);
+  }catch{ o.multiplePinTags=true; }
  }
  for(const item of entries){
   let title=item.source.nodes[0].text;
