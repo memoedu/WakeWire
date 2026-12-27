@@ -20,6 +20,22 @@ spec.loader.exec_module(adapter)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_writing_labels_keep_scopes_and_standalone_cards(self):
+        label = r"\color{#24669b}{\text{题外话}}"
+        def node(text, depth, **extra):
+            return dict(text=text, depth=depth, remType="text", writingLabel=label, **extra)
+        nodes = [dict(text="Title", depth=0), node("Parent text", 1),
+                 node("Child text", 2), dict(text="Plain AI", depth=1),
+                 node("https://example.org/card", 1)]
+        html = adapter.prepare_layout(nodes)["html"]
+        self.assertEqual(html.count('alt="' + label + '"'), 2)
+        self.assertIn("<li>Child text</li>", html)
+        self.assertIn("<li>Plain AI</li>", html)
+        self.assertIn("link-card", html)
+        nodes[1]["writingLabel"] = "<script>"
+        with self.assertRaisesRegex(ValueError, "invalid_writing_label"):
+            adapter.prepare_layout(nodes)
+
     def test_remote_series_sends_only_the_read_query_and_requires_a_bound_reply(self):
         worker = {"host": "mac-example", "python": "/venv/bin/python", "script": "/src/zhihu-client.py",
                   "tabReader": "/reader path/tab.applescript"}

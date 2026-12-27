@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -95,6 +95,13 @@ const Config = z
       .string()
       .regex(/^[A-Za-z0-9_-]+$/u)
       .optional(),
+    writingTags: z
+      .object({
+        catalog: z.string().refine(path.isAbsolute),
+        ids: z.record(z.string().regex(/^[a-z][a-z-]*$/u), z.string().regex(/^[A-Za-z0-9_-]+$/u)),
+      })
+      .strict()
+      .optional(),
     mentionBindings: z
       .array(
         z.object({ name: z.string().min(1).max(100), id: z.string().regex(/^[a-f0-9]{32}$/u) }),
@@ -172,6 +179,43 @@ const Config = z
   );
 type Config = z.infer<typeof Config>;
 
+// Freeze the same local palette for scanning, review and projection in one run.
+const palettes = new WeakMap<Config, Map<string, string>>();
+export function writingPalette(config: Config) {
+  if (!config.writingTags) return undefined;
+  const cached = palettes.get(config);
+  if (cached) return cached;
+  const { catalog, ids } = config.writingTags;
+  const formulas = z
+    .record(
+      z.string(),
+      z.string().regex(/^\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff]{1,20}\}\}$/u),
+    )
+    .parse(
+      JSON.parse(
+        execFileSync(config.python, ["-B", "-X", "utf8", catalog, "--zhihu"], {
+          encoding: "utf8",
+          timeout: 30000,
+          windowsHide: true,
+        }),
+      ),
+    );
+  const palette = new Map<string, string>();
+  for (const [key, id] of Object.entries(ids)) {
+    if (
+      key === "ai-generated" ||
+      !Object.hasOwn(formulas, key) ||
+      id === config.aiGeneratedTagRemId ||
+      palette.has(id)
+    ) {
+      throw new Error("invalid writing tag binding");
+    }
+    palette.set(id, formulas[key] as string);
+  }
+  palettes.set(config, palette);
+  return palette;
+}
+
 const ArticleRemSchema = z.object({
   remId: z.string().min(1),
   createdAt: z.number().int().positive().optional(),
@@ -186,6 +230,7 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  writingPalette?: ReadonlyMap<string, string> | undefined;
   automaticDraftTime?: DraftTimeConfig | undefined;
   secondary?: ArticleBinding;
   columnDocuments?: ColumnDocument[];
@@ -671,6 +716,7 @@ export class ZhihuPublisher implements ArticlePublisher {
         unified: this.config.unified,
         automaticDraftTime: this.config.automaticDraftTime,
         aiGeneratedTagRemId: this.config.aiGeneratedTagRemId,
+        writingPalette: Array.from(writingPalette(this.config) ?? []),
         mentionBindings: this.config.mentionBindings,
         seriesStartDate: this.config.seriesStartDate,
         diagrams: this.config.diagrams && {
@@ -1354,6 +1400,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       ? lock(path.join(home, "run.lock"))
       : () => {};
   const remnote = new ArticleRemNoteMcp();
+  remnote.writingPalette = writingPalette(config);
   remnote.automaticDraftTime = config.automaticDraftTime;
   if (config.unified) remnote.secondary = config.unified.secondary;
   let remnoteConnected = false;

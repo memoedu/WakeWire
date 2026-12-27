@@ -433,7 +433,7 @@ export async function seedControlled(o){
 }
 
 async function main(){
- const {ArticleRemNoteMcp,ZhihuPublisher}=await import('../dist/workflows/remnote-zhihu-cli.js');
+ const {ArticleRemNoteMcp,ZhihuPublisher,writingPalette}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
  const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
@@ -448,6 +448,7 @@ async function main(){
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
+ reader.writingPalette=writingPalette(cfg);
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),

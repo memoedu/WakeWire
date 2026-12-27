@@ -542,6 +542,13 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
         del stack[depth:]
         ai = tagged(node)
         current = {"text": node["text"], "children": [], "ai": ai or stack[-1]["ai"], "ai_start": ai and not stack[-1]["ai"], "native": node.get("richText"), "refs": node.get("inlineRefs", []), "diagram": (diagrams or {}).get(node.get("remId")), "hierarchy_link": bool(node.get("nestedDocumentRef"))}
+        label = node.get("writingLabel")
+        if label:
+            if (node.get("remType") != "text" or current["hierarchy_link"] or ai or
+                    not re.fullmatch(r"\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff]{1,20}\}\}", label)):
+                raise ValueError("invalid_writing_label")
+            if not any(parent.get("writing_label") == label for parent in stack):
+                current["writing_label"] = label
         stack[-1]["children"].append(current)
         stack.append(current)
 
@@ -574,12 +581,15 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
                 items.clear()
 
         for node in children:
+            badge = ai_badge() if node["ai_start"] else ""
+            if node.get("writing_label"):
+                badge = equation_html(node["writing_label"], "1") + " "
             if not node["text"].strip():
                 flush()
                 if node["children"]:
                     # Preserve a blank structural container's depth, with no phantom bullet.
-                    if node["ai_start"]:
-                        result.append("<p>" + ai_badge() + "</p>")
+                    if badge:
+                        result.append("<p>" + badge + "</p>")
                     result.append(("" if headings else "<ul>") + render_level(node["children"]) + ("" if headings else "</ul>"))
                 else:
                     result.append('<p class="ztext-empty-paragraph"><br/></p>')
@@ -588,7 +598,6 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
             # closing parent <li> around a child list. Its native serializer
             # places the child <ul> after the closed <li>, at the same level.
             # Emit that representation so a hierarchy return is not a blank Rem.
-            badge = ai_badge() if node["ai_start"] else ""
             if node["diagram"]:
                 flush()
                 result.append('<div data-outline-atomic="1">' + ("<p>" + badge + "</p>" if badge else "") + node["diagram"] + '</div>')

@@ -23,6 +23,7 @@ export interface ColumnDocument {
   title: string;
 }
 export interface ArticleReader extends RemNoteReader {
+  writingPalette?: ReadonlyMap<string, string> | undefined;
   automaticDraftTime?: DraftTimeConfig | undefined;
   columnDocuments?: ColumnDocument[];
   unmatchedColumnDocuments?: string[];
@@ -45,6 +46,7 @@ export interface ArticleReader extends RemNoteReader {
   updateTags?(remId: string, add: string[], remove: string[]): Promise<void>;
 }
 export interface ArticleNode extends ArticleRem {
+  writingLabel?: string;
   depth: number;
   text: string;
   richText?: Array<Record<string, unknown>>;
@@ -528,6 +530,7 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
           ...(aiGeneratedTagRemId ? [!n.nestedDocumentRef && hasTag(n, aiGeneratedTagRemId)] : []),
           ...(n.richText && index > 0 && !n.nestedDocumentRef ? [n.richText] : []),
           ...(n.nestedDocumentRef ? ["nested-document"] : []),
+          ...(n.writingLabel ? [["writing-label", n.writingLabel]] : []),
           ...(n.publicationDraft ? [true] : []),
         ]),
       ),
@@ -738,8 +741,16 @@ export async function snapshotArticle(
       depth > 0 &&
       nodes[0]?.remType === "document" &&
       node.remType === "document";
+    const writingLabel =
+      depth &&
+      node.remType === "text" &&
+      remnote.writingPalette &&
+      !(aiGeneratedTagRemId && hasTag(node, aiGeneratedTagRemId))
+        ? [...remnote.writingPalette].find(([id]) => hasTag(node, id))?.[1]
+        : undefined;
     nodes.push({
       ...node,
+      ...(writingLabel ? { writingLabel } : {}),
       ...(nested ? { nestedDocumentRef: true } : {}),
       depth,
       text: visible(node, depth === 0 || nested),

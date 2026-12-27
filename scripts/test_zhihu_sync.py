@@ -10,6 +10,18 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_label_only_revision_and_concurrent_editor_change(self):
+        base,article=fixture()
+        current=copy.deepcopy(base)
+        current["nodes"][1]["writingLabel"]=r"\color{#24669b}{\text{题外话}}"
+        request=dict(action="reconcile",baselineSource=base,source=current,
+                     baselineArticle=article,article=copy.deepcopy(article))
+        self.assertEqual(main(request)["direction"],"local")
+        request["article"]["content"]=article["content"].replace("Body","Edited")
+        result=main(request)
+        self.assertEqual(result["direction"],"conflict")
+        self.assertNotIn("pullPlan", result)
+
     def test_minute_draft_footer_round_trip(self):
         from zhihu_sync import adapter
         source,article=fixture()
