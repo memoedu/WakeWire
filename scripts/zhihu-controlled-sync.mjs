@@ -86,14 +86,16 @@ export async function auditControlled(o){
     const root=candidate.nodes[0];
     if(root.remType==='document'&&articleMarker(root.title)==='%'){
      assert(candidate.parentRemId===item.source.parentRemId,'sync_promotion_source_moved');
-     const ids=(root.tags??[]).filter(tag=>trigger.publishedTagRemId?tag.tagRemId===trigger.publishedTagRemId:tag.name==='已发布').map(tag=>tag.tagRemId);
+     const shared=cfg.unified?.sharedPublishedTagRemId;
+     const ids=(root.tags??[]).filter(tag=>tag.tagRemId===shared||(trigger.publishedTagRemId?tag.tagRemId===trigger.publishedTagRemId:tag.name==='已发布')).map(tag=>tag.tagRemId);
      const matches=[];
      for(const id of ids){
       const tag=await readOnly(()=>reader.read(id));
-      if(tag.parentRemId===trigger.triggerTagRemId&&tag.title==='已发布'&&tag.remType!=='portal')matches.push(id);
+      if(tag.remId===id&&(id===shared||tag.parentRemId===trigger.triggerTagRemId)&&tag.title==='已发布'&&tag.remType!=='portal')matches.push(id);
      }
-     assert(matches.length===1,'sync_promotion_published_tag_missing');
-     candidate.tagTrigger={...trigger,publishedTagRemId:matches[0]};
+     const publishedTag=matches.includes(shared)?shared:matches.length===1?matches[0]:undefined;
+     assert(publishedTag,'sync_promotion_published_tag_missing');
+     candidate.tagTrigger={...trigger,publishedTagRemId:publishedTag};
      if(item.source.columnParent)candidate.columnParent=item.source.columnParent;
      if(item.source.columnTargets)candidate.columnTargets=item.source.columnTargets;
      if(item.source.archiveBinding)candidate.archiveBinding=item.source.archiveBinding;
@@ -474,6 +476,7 @@ async function main(){
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
+ reader.sharedPublishedTagRemId=cfg.unified?.sharedPublishedTagRemId;
  reader.writingPalette=writingPalette(cfg);
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;

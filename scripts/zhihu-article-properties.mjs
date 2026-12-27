@@ -94,6 +94,20 @@ export async function syncArticleProperties(o,receipt,article){
  if(desiredPin===true)desiredTags.add(bindings.pinned);
  for(const column of columnBindings)if(desiredColumns[column.id]&&physical?.id!==column.id)desiredTags.add(column.documentRemId);
  const ownedTags=new Set([...permissions.map(([,id])=>id),...columnBindings.map(column=>column.documentRemId)]);
+ const shared=cfg.unified?.sharedPublishedTagRemId;
+ if(shared&&receipt.stage==='archived'){
+  const marker=await reader.read(shared);
+  assert(marker.remId===shared&&marker.title==='已发布'&&marker.remType!=='portal','sync_published_tag_identity_changed');
+  const knownContainers=new Set([cfg.documentRemId,cfg.unified.secondary?.documentRemId,receipt.source.tagTrigger?.triggerTagRemId,
+   receipt.source.archiveBinding?.documentRemId,...columnBindings.map(column=>column.documentRemId)].filter(Boolean));
+  desiredTags.add(shared);ownedTags.add(shared);
+  for(const tag of root.tags??[]){
+   if(tag.tagRemId===shared||tag.name!=='已发布')continue;
+   const older=await reader.read(tag.tagRemId);
+   if(older.remId===tag.tagRemId&&older.title==='已发布'&&older.remType!=='portal'&&knownContainers.has(older.parentRemId))
+    ownedTags.add(older.remId);
+  }
+ }
  if(desiredPin!==null)ownedTags.add(bindings.pinned);
  const add=[...desiredTags].filter(id=>!existing.has(id));
  const remove=[...ownedTags].filter(id=>existing.has(id)&&!desiredTags.has(id));

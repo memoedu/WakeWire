@@ -10,7 +10,7 @@ afterEach(() => {
   for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(digestAutoPublishFrom?: string) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "public-review-"));
   directories.push(home);
   const source = {
@@ -54,6 +54,7 @@ function fixture() {
     articles: true,
     revisions: true,
     digests: true,
+    digestAutoPublishFrom,
     readState: () => state,
     save: write,
     execute,
@@ -160,6 +161,40 @@ it("passes the original article and day bindings through the existing revision a
     ["publish-revision", "33", revisionVersion],
     ["publish-digest", "2026-12-21", digestVersion],
   ]);
+});
+
+it("shows a scheduled digest without manual approval and reads back its automatic public receipt", () => {
+  const f = fixture("2026-12-21");
+  const dir = path.join(f.home, "digests");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "2026-12-21.json");
+  const record = {
+    account: "author",
+    day: "2026-12-21",
+    title: "Daily",
+    draftId: "55",
+    stage: "review",
+    version: "c".repeat(64),
+  };
+  f.write(file, record);
+  const batch = f.queue.list().batches.find((item) => item.items[0]?.title === "Daily");
+  expect(batch?.waitingReason).toContain("自动公开");
+  expect(f.queue.approve(batch?.revision ?? "")).toBeNull();
+  f.write(file, {
+    ...record,
+    stage: "published",
+    approvedVersion: record.version,
+    pinId: "91",
+    publicationMode: "automatic",
+    publishedAt: "2026-12-22T00:06:00+08:00",
+  });
+  expect(f.queue.list().batches.some((item) => item.items[0]?.title === "Daily")).toBe(false);
+  expect(f.queue.list().history[0]).toEqual({
+    series: "知乎想法日报",
+    title: "Daily",
+    url: "https://www.zhihu.com/pin/91",
+    status: "public",
+  });
 });
 
 it("queues a draft-only refresh, replaces the version, and rejects old approval", async () => {

@@ -66,6 +66,8 @@ const Config = z
         articlesEnabled: z.boolean(),
         digestEnabled: z.boolean(),
         secondary: z.object({ documentRemId: ColumnId, publishedTagRemId: ColumnId }),
+        digestAutoPublishFrom: z.iso.date().optional(),
+        sharedPublishedTagRemId: ColumnId.optional(),
       })
       .strict()
       .optional(),
@@ -232,6 +234,7 @@ const ArticleRemSchema = z.object({
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
   writingPalette?: ReadonlyMap<string, string> | undefined;
   automaticDraftTime?: DraftTimeConfig | undefined;
+  sharedPublishedTagRemId?: string | undefined;
   secondary?: ArticleBinding;
   columnDocuments?: ColumnDocument[];
   unmatchedColumnDocuments?: string[];
@@ -713,7 +716,11 @@ export class ZhihuPublisher implements ArticlePublisher {
     const hash = createHash("sha256");
     hash.update(
       JSON.stringify({
-        unified: this.config.unified,
+        unified: this.config.unified && {
+          articlesEnabled: this.config.unified.articlesEnabled,
+          digestEnabled: this.config.unified.digestEnabled,
+          secondary: this.config.unified.secondary,
+        },
         automaticDraftTime: this.config.automaticDraftTime,
         aiGeneratedTagRemId: this.config.aiGeneratedTagRemId,
         writingPalette: Array.from(writingPalette(this.config) ?? []),
@@ -950,6 +957,9 @@ export class ZhihuPublisher implements ArticlePublisher {
       mode,
       day,
       version,
+      ...(mode === "digest" && !day && this.config.unified?.digestAutoPublishFrom
+        ? { autoPublishFrom: this.config.unified.digestAutoPublishFrom }
+        : {}),
     });
   }
   seriesStats(): Promise<SeriesStats> {
@@ -1277,6 +1287,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       articles: config.unified.articlesEnabled,
       revisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
       digests: config.unified.digestEnabled,
+      digestAutoPublishFrom: config.unified.digestAutoPublishFrom,
       readState: () => readState(path.join(home, "state.json")),
       save: atomicJson,
       refresh: async () => {
@@ -1326,7 +1337,9 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       if (action !== "digest-check") {
         const summary =
           result.status === "review"
-            ? "知乎想法日报已存入知乎草稿箱，等待作者审核。"
+            ? config.unified.digestAutoPublishFrom && action === "digest" && !sourceRemId
+              ? "知乎想法日报预览已核验，日期结束后自动公开。"
+              : "知乎想法日报已存入知乎草稿箱，等待作者审核。"
             : result.status === "empty"
               ? "当天没有新公开的文章。"
               : "想法已公开并回读。";
@@ -1402,7 +1415,10 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
   const remnote = new ArticleRemNoteMcp();
   remnote.writingPalette = writingPalette(config);
   remnote.automaticDraftTime = config.automaticDraftTime;
-  if (config.unified) remnote.secondary = config.unified.secondary;
+  if (config.unified) {
+    remnote.secondary = config.unified.secondary;
+    remnote.sharedPublishedTagRemId = config.unified.sharedPublishedTagRemId;
+  }
   let remnoteConnected = false;
   const reader = async () => {
     if (!remnoteConnected) {

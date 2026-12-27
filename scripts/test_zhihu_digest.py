@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from zhihu_digest import SHANGHAI, run_digest
 from zhihu_article_format import normalize, format_structure
 from zhihu_sync import main as sync
@@ -127,6 +127,54 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(result["historical"][0]["status"], "published_projection_changed")
         self.assertEqual(result["historical"][0]["url"], "https://www.zhihu.com/pin/91")
         self.client.create_pin.assert_called_once()
+
+    def test_scheduled_auto_publish_waits_for_closed_day_and_never_duplicates(self):
+        self.client.create_pin.return_value = {"id": "91"}
+
+        def read(url):
+            if "/pins/" not in url:
+                return self.article
+            record = json.loads(self.record.read_text(encoding="utf8"))
+            return dict(id=91, type="pin", state="normal", author={"id": "owner"}, is_deleted=False,
+                        view_permission="all", content=[dict(type="text", title=record["title"], content=record["html"])])
+
+        self.client._get.side_effect = read
+        args = dict(self.args, mode="digest", day=None, autoPublishFrom=self.args["day"])
+        end = datetime.fromisoformat(self.args["day"]).replace(hour=23, minute=50, tzinfo=SHANGHAI)
+        with patch("zhihu_digest.datetime", wraps=datetime) as clock:
+            clock.now.return_value = end
+            self.assertEqual(run_digest(self.client, self.adapter, args)["status"], "review")
+            self.client.create_pin.assert_not_called()
+            clock.now.return_value = end + timedelta(minutes=15)
+            self.assertEqual(run_digest(self.client, self.adapter, args)["status"], "published")
+            self.assertEqual(run_digest(self.client, self.adapter, args)["status"], "published")
+        self.client.create_pin.assert_called_once()
+        self.adapter.create_draft.assert_called_once()
+        self.assertEqual(json.loads(self.record.read_text(encoding="utf8"))["stage"], "published")
+
+    def test_scheduled_auto_publish_catches_up_missed_day_with_no_preview(self):
+        self.client.create_pin.return_value = {"id": "91"}
+
+        def read(url):
+            if "/pins/" not in url:
+                return self.article
+            record = json.loads(self.record.read_text(encoding="utf8"))
+            return dict(id=91, type="pin", state="normal", author={"id": "owner"}, is_deleted=False,
+                        view_permission="all", content=[dict(type="text", title=record["title"], content=record["html"])])
+
+        self.client._get.side_effect = read
+        args = dict(self.args, mode="digest", day=None, autoPublishFrom=self.args["day"])
+        self.assertFalse(self.record.exists())
+        result = run_digest(self.client, self.adapter, args)
+        self.assertEqual(result["historical"][0]["status"], "published")
+        self.client.create_pin.assert_called_once()
+        self.adapter.create_draft.assert_called_once()
+
+    def test_auto_publish_scope_does_not_cover_old_or_explicit_reviews(self):
+        self.assertEqual(run_digest(self.client, self.adapter, dict(self.args, mode="digest", autoPublishFrom=self.args["day"]))["status"], "review")
+        start = (datetime.fromisoformat(self.args["day"]).date() + timedelta(days=1)).isoformat()
+        run_digest(self.client, self.adapter, dict(self.args, mode="digest", day=None, autoPublishFrom=start))
+        self.client.create_pin.assert_not_called()
 
     def test_unified_sync_keeps_body_unmodified(self):
         for body in ("<p>正文</p>", "<p>正文</p><p><br/></p><p>首次发布时间：待发布</p>"):

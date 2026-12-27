@@ -1957,6 +1957,48 @@ describe("unified article queue", () => {
     expect(f.nodes.get("short-doc")?.tags?.some((tag) => tag.tagRemId === "archived")).toBe(true);
     expect(f.nodes.get("old-note")?.title).toBe("%%plain");
   });
+  it("uses one shared published tag for direct and external column articles without creating a local tag", async () => {
+    const f = unified();
+    f.remnote.sharedPublishedTagRemId = "published";
+    f.remnote.columnDocuments?.push({ documentRemId: "third", id: "other", title: "Third" });
+    f.nodes.set("third", { remId: "third", title: "Third", remType: "document" });
+    const external = f.nodes.get("external") as ArticleRem;
+    external.tags = [
+      { tagRemId: "third", name: "Third" },
+      { tagRemId: "private-tag", name: "Keep" },
+    ];
+    const scan = await scanArticles(f.remnote, "doc", "published");
+    const { archiveArticle } = await import("./remnote-zhihu.js");
+    for (const id of ["external", "short-doc"]) {
+      const source = scan.sources.find((item) => item.remId === id);
+      if (!source) throw Error("missing article");
+      await archiveArticle(
+        f.remnote,
+        "doc",
+        {
+          source,
+          stage: "verified",
+          columnId: "col",
+          slot: "manual",
+          title: source.nodes[0]?.text ?? "",
+          html: "body",
+          text: "body",
+          format: "[]",
+        },
+        "published",
+      );
+    }
+    expect(f.nodes.get("short-doc")?.tags).toEqual([{ tagRemId: "published", name: "已发布" }]);
+    expect(external.tags).toEqual([
+      { tagRemId: "private-tag", name: "Keep" },
+      { tagRemId: "published", name: "已发布" },
+    ]);
+    expect([...f.nodes.values()].some((item) => item.parentRemId === "third")).toBe(false);
+    (f.nodes.get("short-doc") as ArticleRem).title = "%Short";
+    expect(
+      (await scanArticles(f.remnote, "doc", "published")).promotions.map((item) => item.remId),
+    ).toContain("short-doc");
+  });
   it("blocks duplicate external bindings instead of sending the same draft twice", async () => {
     const f = unified();
     f.nodes.get("external")?.tags?.push({ tagRemId: "short", name: "Short" });
