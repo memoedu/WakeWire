@@ -31,11 +31,12 @@ export async function retrySyncRead(read,pause=ms=>new Promise(resolve=>setTimeo
 export function revisionVersion(account, r){
  return createHash('sha256').update(JSON.stringify([account,r.articleId,r.previewId,r.source.fingerprint,
   r.prepared.title,r.prepared.html,r.prepared.format,r.prepared.referenceVersion,r.prepared.tableOfContents,
-  r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion),...(r.legacyFooter?['legacy-footer']:[])])).digest('hex');
+  r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion),...(r.projectionPolicyVersion?[r.projectionPolicyVersion]:[]),...(r.legacyFooter?['legacy-footer']:[])])).digest('hex');
 }
 export async function auditControlled(o){
  const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
+ const projectionPolicyVersion=publisher.projectionPolicyVersion?.();
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[],propertyIssues=new Map();
  let pulled=0;
@@ -93,7 +94,7 @@ export async function auditControlled(o){
    }
    // %% articles remain public drafts. Re-render only the original frozen body
    // until an explicit promotion, including drafts in the historical writing bucket.
-   const linksOnly=waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion);
+   const linksOnly=waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion||projectionPolicyVersion);
    if(waitingForFinal&&!promotion&&!linksOnly){
     if(pending?.stage==='approved'){pending.stage='cancelled';delete pending.issue;o.saveSync();}
     continue;
@@ -137,7 +138,7 @@ export async function auditControlled(o){
    }
    const planned=plannedSources.get(item.source.remId);
    const draftMode=planned?.nestedParentRemId?isPublicationDraft(planned):undefined;
-   let source=linksOnly?item.source:promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
+   let source=linksOnly?structuredClone(item.source):promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
@@ -163,21 +164,37 @@ export async function auditControlled(o){
     decision.direction='local';
    }
    if(decision.direction==='conflict')throw Error(decision.code);
-   // Preserve a historic publication footer; otherwise derive retrospective draft time.
-   if(item.published&&!promotion&&!linksOnly&&!legacyFooter&&['local','merge'].includes(decision.direction)&&!source.draftCompletedOn){
+   // Use the original verified content for retrospective draft dates, including
+   // a policy-only revision of an otherwise unchanged article.
+   const policyChanged=Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
+   if(item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
     const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
+    const targetIds=new Set(reader.automaticDraftTime?.columnDocumentRemIds??[]);
+    if(linksOnly&&(targetIds.has(source.parentRemId)||targetIds.has(source.columnParent?.documentRemId)||source.columnTargets?.some(column=>targetIds.has(column.documentRemId))||source.nodes[0]?.tags?.some(tag=>targetIds.has(tag.tagRemId)))){
+     for(const node of original.nodes.filter(node=>node.createdAt===undefined)){
+      try{const current=await readOnly(()=>reader.read(node.remId));if(current.remId===node.remId)node.createdAt=current.createdAt;}catch{/* Missing historical content is not timestamp evidence. */}
+     }
+    }
     applyAutomaticDraftDate(reader,original,state,new Date(),o.saveState);
     if(original.draftCompletedOn)source.draftCompletedOn=original.draftCompletedOn;
+   }
+   let policyMeta,policyPrepared;
+   if(decision.direction==='none'&&policyChanged){
+    policyMeta=await publisher.syncModel('metadata',{...metadataMode,draftCompletedOn,article:item.published?baselineArticle:remote});
+    policyPrepared=await publisher.prepare(source.nodes,policyMeta.firstPublishedAt,policyMeta.seriesLabel??undefined,source.draftCompletedOn,legacyFooter);
+    const cloud=await publisher.syncModel('view',{article:remote});
+    if(!atom(policyPrepared,cloud))decision.direction='local';
+    else {base.projectionPolicyVersion=projectionPolicyVersion;o.saveSync();}
    }
    if(decision.direction==='none'&&item.published&&item.receipt.referenceVersion){
     const projection=await publisher.prepare(source.nodes);
     if(projection.referenceVersion!==item.receipt.referenceVersion)decision.direction='local';
    }
    if(decision.direction==='none'){
-    const revision=sync.revisions[item.id];if(revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly)){revision.stage='cancelled';delete revision.issue;o.saveSync();}
+    const revision=sync.revisions[item.id];if(revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly||(projectionPolicyVersion&&revision.projectionPolicyVersion!==projectionPolicyVersion))){revision.stage='cancelled';delete revision.issue;o.saveSync();}
     report(item.id,title,'unchanged',undefined,sync.revisions[item.id]?.previewId);continue;
    }
-   const meta=await publisher.syncModel('metadata',{...metadataMode,draftCompletedOn,article:item.published?baselineArticle:remote});
+   const meta=policyMeta??await publisher.syncModel('metadata',{...metadataMode,draftCompletedOn,article:item.published?baselineArticle:remote});
    if(decision.pullPlan){
     // Persist a recovery fence before RemNote writes. Unknown operations are never replayed.
     const bundle=o.bundle(item.id);
@@ -222,12 +239,14 @@ export async function auditControlled(o){
     delete sync.operations[item.id];o.saveSync();report(item.id,title,'synchronized');continue;
    }
    const bodyPrepared=await publisher.prepare(source.nodes);
-   const prepared=await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined,source.draftCompletedOn,legacyFooter);
+   const prepared=policyPrepared??await publisher.prepare(source.nodes,meta.firstPublishedAt,meta.seriesLabel??undefined,source.draftCompletedOn,legacyFooter);
    assert(bodyPrepared.referenceVersion===prepared.referenceVersion,'sync_reference_changed');
    if(item.published&&!promotion&&prepared.referenceVersion&&atom(prepared,await publisher.syncModel('view',{article:remote}))){
     if(pending?.stage==='approved')pending.stage='cancelled';
+    if(projectionPolicyVersion)base.projectionPolicyVersion=projectionPolicyVersion;
     o.saveSync();report(item.id,title,'unchanged');continue;
    }
+   if(item.published&&policyPrepared&&(remote.title_image||remote.comment_permission&&remote.comment_permission!=='all'||remote.creation_statement))throw Error('sync_public_settings_require_review');
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
    const fresh=linksOnly?source:await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true,source.nestedParentRemId?isPublicationDraft(source):undefined);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
@@ -242,7 +261,7 @@ export async function auditControlled(o){
     if(prepared.nestedLinksReady===undefined)delete item.draft.nestedLinksReady;
     Object.assign(item.draft,prepared,{source,seriesLabel:meta.seriesLabel??undefined,status:'review',reviewMode:'automatic'});o.saveState();
     const raw=await publisher.syncModel('read-article',{id:item.id,draft:true});
-    sync.drafts[source.remId]={referenceVersion:prepared.referenceVersion,draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:saved,seriesLabel:meta.seriesLabel};
+    sync.drafts[source.remId]={referenceVersion:prepared.referenceVersion,draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:saved,seriesLabel:meta.seriesLabel,projectionPolicyVersion};
     delete sync.operations[item.id];o.saveSync();report(item.id,title,'synchronized');
    }else{
     let revision=sync.revisions[item.id];
@@ -255,7 +274,7 @@ export async function auditControlled(o){
     assert.equal(cloud.state,'draft');assert.equal(cloud.authorId,cfg.accountId);
     if(revision.preview)assert(atom(cloud,revision.preview),'sync_revision_preview_edited');
     else assert(!cloud.title&&!cloud.text,'sync_revision_preview_not_empty');
-    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,promotion:Boolean(promotion),legacyFooter});o.saveSync();
+    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,promotion:Boolean(promotion),projectionPolicyVersion,legacyFooter});o.saveSync();
     const saved=atom(cloud,prepared)?cloud:await publisher.writeDraft(revision.previewId,prepared.title,prepared.html,cloud);
     assert(atom(saved,prepared),'sync_revision_readback_mismatch');
     await publisher.syncModel('assert-published',{before:remote,article:await publisher.syncModel('read-article',{id:item.id})});
@@ -322,7 +341,7 @@ export async function publishControlled(o){
   assert(atom(await publisher.syncModel('view',{article:raw}),revision.prepared),'sync_revision_changed_before_baseline');
   assert(same(acceptedColumns(raw),expected),'sync_revision_column_membership_changed');
   assert.equal(raw.created,revision.expectedPublic.created,'sync_revision_public_timestamp_changed');
-  sync.articles[revision.articleId]={sourceBaseline:revision.source,publishedSnapshot:raw,lastSyncAt:new Date().toISOString()};
+  sync.articles[revision.articleId]={sourceBaseline:revision.source,publishedSnapshot:raw,lastSyncAt:new Date().toISOString(),projectionPolicyVersion:revision.projectionPolicyVersion};
   const receipt=state.receipts.find(r=>r.articleId===revision.articleId);assert(receipt);
   if(revision.promotion&&!receipt.promotionSlot){receipt.promotionSlot=revision.submittedSlot;receipt.stage='verified';}
   if(!revision.prepared.referenceVersion)delete receipt.referenceVersion;
@@ -348,6 +367,7 @@ export async function publishControlled(o){
   if(revision.promotion&&state.receipts.some(r=>r.slot===slot||r.promotionSlot===slot))continue;
   try{
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
+   if(publisher.projectionPolicyVersion&&revision.projectionPolicyVersion!==publisher.projectionPolicyVersion())throw Error('sync_revision_policy_changed');
    if(revision.promotion)assert(revision.source.nodes[0]?.remType==='document'&&revision.source.nodes[0]?.remId===revision.source.remId,'sync_document_required');
    const frozen=await publisher.prepare(revision.source.nodes,revision.firstPublishedAt,revision.seriesLabel??undefined,revision.source.draftCompletedOn,revision.legacyFooter);
    if(revision.source.nodes[0]?.remType==="document"&&revision.source.nodes.some(node=>node.depth>0&&node.remType==="document"&&(!node.nestedDocumentRef||revision.prepared.nestedLinksReady!==true||frozen.nestedLinksReady!==true)))throw Error("sync_nested_document_links_pending");

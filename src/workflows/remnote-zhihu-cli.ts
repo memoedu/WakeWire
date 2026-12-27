@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -104,6 +105,7 @@ const Config = z
     articlePropertyTags: z
       .object({
         pinned: ColumnId,
+        pinWritesEnabled: z.boolean().optional(),
         permission: z.object({ public: ColumnId, need_review: ColumnId, reserved: ColumnId }),
       })
       .refine((tags) => new Set([tags.pinned, ...Object.values(tags.permission)]).size === 4)
@@ -661,6 +663,35 @@ export class ZhihuPublisher implements ArticlePublisher {
           .array(z.object({ id: ColumnId, title: z.string().min(1) }))
           .parse(await this.call("columns-for-tags", { tags }));
     }
+  }
+  projectionPolicyVersion(): string {
+    const hash = createHash("sha256");
+    hash.update(
+      JSON.stringify({
+        unified: this.config.unified,
+        automaticDraftTime: this.config.automaticDraftTime,
+        aiGeneratedTagRemId: this.config.aiGeneratedTagRemId,
+        mentionBindings: this.config.mentionBindings,
+        seriesStartDate: this.config.seriesStartDate,
+        diagrams: this.config.diagrams && {
+          mermaidVersion: this.config.diagrams.mermaidVersion,
+          playwrightVersion: this.config.diagrams.playwrightVersion,
+        },
+      }),
+    );
+    for (const file of [
+      "../../scripts/zhihu-client.py",
+      "../../scripts/zhihu_article_format.py",
+      "../../scripts/zhihu_article_diagrams.py",
+      "../../scripts/zhihu_layout_worker.py",
+      "./remnote-zhihu-native.js",
+      "./remnote-zhihu-references.js",
+      "./remnote-zhihu-draft-time.js",
+      "./remnote-zhihu.js",
+    ]) {
+      hash.update(file).update(fs.readFileSync(new URL(file, import.meta.url)));
+    }
+    return hash.digest("hex");
   }
   private async call<T>(
     action: string,
