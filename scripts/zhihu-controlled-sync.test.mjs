@@ -43,6 +43,25 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ it('refreshes a known preview for a writing label without publishing or writing source notes',async()=>{
+  const o=await fixture();
+  expect((await auditControlled(o)).issues).toBe(0);
+  const previous=structuredClone(o.sync.revisions['123']);
+  const label=String.raw`\color{#24669b}{\text{题外话}}`;
+  Object.assign(o.nodes.get('body'),{remType:'text',tags:[{name:'题外话',tagRemId:'bound'}]});
+  o.reader.writingPalette=new Map([['bound',label]]);
+  const prepare=o.publisher.prepare;
+  o.publisher.prepare=(nodes,...args)=>prepare(nodes.map(n=>n.writingLabel?{...n,text:n.writingLabel+' '+n.text}:n),...args);
+  expect((await auditControlled(o)).issues).toBe(0);
+  const revised=o.sync.revisions['123'];
+  expect(revised.articleId).toBe('123');
+  expect(revised.previewId).toBe(previous.previewId);
+  expect(revised.version).not.toBe(previous.version);
+  expect(revised.prepared.html).toContain(label);
+  expect(revised.source.nodes[1].text).toBe(previous.source.nodes[1].text);
+  expect(o.calls).toMatchObject({create:1,write:2,apply:0,update:0});
+ });
+
  it('reconsiders an unchanged historical article when the output policy changes',async()=>{
   const o=await fixture();
   o.reader.automaticDraftTime={columnDocumentRemIds:['doc']};
