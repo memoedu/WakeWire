@@ -31,6 +31,7 @@ export interface ArticleReader extends RemNoteReader {
   queueChildren?(parentRemId: string): Promise<ArticleRem[]>;
   read(remId: string): Promise<ArticleRem>;
   richText?(remId: string): Promise<Array<Record<string, unknown>> | null>;
+  isDerivedBacklinkPortal?(portalRemId: string, articleRemId: string): Promise<boolean>;
   moveFromRoot?(remId: string, parentRemId: string): Promise<void>;
   tagged?(
     tagRemId: string,
@@ -63,6 +64,7 @@ export interface ArticleSource {
   aiGeneratedTagRemId?: string;
   nativeRichText?: boolean;
   omittedRedRemIds?: string[];
+  omittedBacklinkPortalRemIds?: string[];
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId?: string | undefined };
 }
 export interface ArticleReceipt {
@@ -696,6 +698,7 @@ export async function snapshotArticle(
 ): Promise<ArticleSource> {
   const nodes: ArticleNode[] = [];
   const omittedRedRemIds: string[] = [];
+  const omittedBacklinkPortalRemIds: string[] = [];
   const seen = new Set<string>();
   const visit = async (id: string, depth: number, parent?: string): Promise<void> => {
     if (seen.has(id)) throw new Error("cycle or duplicate in article subtree");
@@ -703,6 +706,16 @@ export async function snapshotArticle(
     seen.add(id);
     const node = await remnote.read(id);
     if (parent && node.parentRemId !== parent) throw new Error("article subtree moved during scan");
+    if (
+      depth === 1 &&
+      nodes[0]?.remType === "document" &&
+      node.remType === "portal" &&
+      !node.media?.length &&
+      (await remnote.isDerivedBacklinkPortal?.(id, remId))
+    ) {
+      omittedBacklinkPortalRemIds.push(id);
+      return;
+    }
     const richText = nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
     if (richText === null) {
       if (depth === 0) throw new RedArticleTitle("red foreground in article title");
@@ -743,6 +756,7 @@ export async function snapshotArticle(
     ...(aiGeneratedTagRemId ? { aiGeneratedTagRemId } : {}),
     ...(nativeRichText ? { nativeRichText: true } : {}),
     ...(omittedRedRemIds.length ? { omittedRedRemIds } : {}),
+    ...(omittedBacklinkPortalRemIds.length ? { omittedBacklinkPortalRemIds } : {}),
   };
 }
 

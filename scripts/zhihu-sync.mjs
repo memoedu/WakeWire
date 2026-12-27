@@ -50,6 +50,7 @@ try{
    const source=await snapshotArticle(reader,receipt.source.remId,Boolean(receipt.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
    const baseline=sync.articles[receipt.articleId]?.sourceBaseline??receipt.source;
    assert(![...source.nodes,...baseline.nodes].some(node=>node.nestedDocumentRef),'sync_nested_document_remote_edit_requires_review');
+   assert(!source.omittedBacklinkPortalRemIds?.length&&!baseline.omittedBacklinkPortalRemIds?.length,'sync_derived_backlink_remote_edit_requires_review');
    if(receipt.source.draftCompletedOn)source.draftCompletedOn=receipt.source.draftCompletedOn;
    const plan=await helper({action:'plan',draftCompletedOn:source.draftCompletedOn,source,baseline,article});
    if(source.omittedRedRemIds||baseline.omittedRedRemIds)assert(plan.changes.every(row=>row.oldId&&!row.parentChanged),'sync_red_filter_structure_requires_review');

@@ -280,6 +280,8 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
 }
 
 function syncIssue(code: string): string {
+  if (code === "sync_derived_backlink_remote_edit_requires_review")
+    return "原稿含派生回链搜索视图，知乎侧修改需要人工复核，以保留原笔记结构。";
   if (code.includes("reference"))
     return "引用目标或含引用的正文已变化，保留原生引用和作者编辑，需复核。";
   if (code === "sync_revision_column_restore_pending")

@@ -75,6 +75,11 @@ class MergeTests(unittest.TestCase):
         r['article']['title']='Remote changed title'
         self.assertEqual(main(r)['code'],'sync_nested_document_remote_edit_requires_review')
 
+    def test_derived_backlink_view_protects_original_from_reverse_edit(self):
+        r=fixture();r['source']['omittedBacklinkPortalRemIds']=['search-view']
+        self.assertEqual(main(r)['direction'],'none')
+        r['article']['title']='Remote title'
+        self.assertEqual(main(r)['code'],'sync_derived_backlink_remote_edit_requires_review')
     def test_red_omission_is_outgoing_and_protects_simultaneous_remote_edits(self):
         r=fixture();node=r['source']['nodes'].pop();r['source']['omittedRedRemIds']=[node['remId']]
         self.assertEqual(main(r)['direction'],'local')

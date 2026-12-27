@@ -458,6 +458,90 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
       throw new Error("queue changed during recovery");
     return children;
   }
+  /** A self-reference search view is rendered by RemNote, including its empty result wrappers. */
+  async isDerivedBacklinkPortal(portalRemId: string, articleRemId: string): Promise<boolean> {
+    const kbId = this.boundKb;
+    if (!kbId) throw Error("backlink view verification requires the bound knowledge base");
+    const id = z.string().min(1);
+    const node = z.object({
+      id,
+      parentId: id.nullable(),
+      type: z.number(),
+      portalType: z.number().optional(),
+      text: z.array(z.unknown()),
+      backText: z.array(z.unknown()).nullable(),
+      children: z.array(id).max(5000),
+      portal: z.array(id).max(5000).optional(),
+      refs: z.array(id),
+      tags: z.array(id),
+      sources: z.array(id),
+      aliases: z.array(z.unknown()),
+      meta: z.object({
+        document: z.boolean(),
+        folder: z.boolean(),
+        cardItem: z.boolean(),
+        todo: z.boolean(),
+      }),
+    });
+    type NativeNode = z.infer<typeof node>;
+    const read = async (remIds: string[]) => {
+      const result = z
+        .object({ kbId: z.literal(kbId), nodes: z.array(node) })
+        .parse(await this.call("selective_native_read", { kbId, remIds, shallow: false }));
+      if (result.nodes.map((item) => item.id).join("\0") !== remIds.join("\0"))
+        throw Error("backlink view identity changed");
+      return result.nodes;
+    };
+    const emptyMetadata = (item: NativeNode) =>
+      !item.backText?.length &&
+      !item.tags.length &&
+      !item.sources.length &&
+      !item.aliases.length &&
+      !item.meta.document &&
+      !item.meta.folder &&
+      !item.meta.cardItem &&
+      !item.meta.todo;
+    const [view] = await read([portalRemId]);
+    if (
+      view?.type !== 6 ||
+      view.portalType !== 4 ||
+      view.parentId !== articleRemId ||
+      !emptyMetadata(view) ||
+      !z
+        .tuple([
+          z.literal("query:"),
+          z.object({ i: z.literal("q"), _id: z.literal(articleRemId) }).strict(),
+        ])
+        .safeParse(view.text).success ||
+      view.refs.length !== 1 ||
+      view.refs[0] !== articleRemId ||
+      !view.portal ||
+      new Set(view.children).size !== view.children.length ||
+      view.children.length !== view.portal.length ||
+      [...view.children].sort().join("\0") !== [...view.portal].sort().join("\0")
+    )
+      return false;
+    for (let offset = 0; offset < view.children.length; offset += 24) {
+      const wrappers = await read(view.children.slice(offset, offset + 24));
+      if (
+        wrappers.some(
+          (item) =>
+            item.type !== 6 ||
+            item.parentId !== portalRemId ||
+            !emptyMetadata(item) ||
+            item.text.length ||
+            item.refs.length ||
+            item.children.length ||
+            item.portal?.length !== 1,
+        )
+      )
+        return false;
+    }
+    // A newly added authored child or changed query invalidates the original check.
+    const [after] = await read([portalRemId]);
+    return JSON.stringify(after) === JSON.stringify(view);
+  }
+
   async richText(remId: string): Promise<Array<Record<string, unknown>> | null> {
     let raw: unknown;
     try {
