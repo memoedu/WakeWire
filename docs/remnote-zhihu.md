@@ -71,6 +71,7 @@ node dist/workflows/remnote-zhihu-cli.js digest-check <absolute-config.json>
 
 - 上海时间 23:50 汇总当天工作流已核验公开的文章，次日 00:05 复核前一天。按知乎首发时间分日并按文章 ID 去重，只放已重新核验归属及公开状态的标题和正文链接。旧稿修订、未核验稿和编辑链接不计入。空日跳过。已发日报只做回读，不追加第二条。
 - `digest <配置> [YYYY-MM-DD]` 用独立知乎文章草稿承载想法预览，绝不把预览当文章发布。已有日报草稿按原 ID 更新，作者编辑或写入未知则停。送审只给编辑页链接，明确这是想法的审核版本。日报与文章共用运行锁，日报另存 digests/日期.json 和 digest-last-run.json。
+- 日常日报运行同时核验已保留的历史日报回执。待审旧稿按原草稿 ID 与当前已核实文章标题及输出规则重新生成；已公开想法若投影发生变化，记录原想法链接及编辑能力限制，等待可核实的原稿更新路径。历史异常逐日记录于 `digest-history.json`，独立日期仍继续执行。
 - 仅在作者明确同意把该预览版本公开为想法后，使用审核时已固定的 `publish-digest <配置> YYYY-MM-DD <version>`。version 来自对应日期的回执，绑定账号、日期、草稿 ID、标题和正文。再次核对草稿和公开文章。若版本有变，重新送审。发布前落盘，结果未知禁止重放。用 `verify-digest <配置> YYYY-MM-DD [已查明的想法ID]` 只读核验账号、可见性、正文和链接，成功才记为已公开。
 - 未获启动授权可用 check、scan 和 digest-check 核验输入与登录。隔离验收执行 `python -B -m unittest discover -s scripts -p "test_zhihu*.py"` 及仓库前端检查。首次真实公开后仍须核验原 ID 和平台链接。
 
