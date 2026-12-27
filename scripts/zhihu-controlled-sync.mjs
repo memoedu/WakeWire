@@ -353,10 +353,17 @@ export async function publishControlled(o){
    actual=await verifyBody();
    assert(actual.columnIds.includes(targetColumn),'sync_revision_column_restore_pending');
   }
+  const permission=revision.expectedPublic.copyright_permission;
+  if(cfg.articlePropertyTags&&permission!==undefined){
+   assert(['public','need_review','reserved'].includes(permission),'sync_revision_copyright_unknown');
+   try{await publisher.ensurePublicationPermission(revision.articleId,revision.prepared,permission);}
+   catch{throw Error('sync_revision_copyright_restore_pending');}
+  }
   const raw=await publisher.syncModel('read-article',{id:revision.articleId});
   assert(atom(await publisher.syncModel('view',{article:raw}),revision.prepared),'sync_revision_changed_before_baseline');
   assert(same(acceptedColumns(raw),expected),'sync_revision_column_membership_changed');
   assert.equal(raw.created,revision.expectedPublic.created,'sync_revision_public_timestamp_changed');
+  if(cfg.articlePropertyTags&&permission!==undefined)assert.equal(raw.copyright_permission,permission,'sync_revision_copyright_restore_pending');
   sync.articles[revision.articleId]={sourceBaseline:revision.source,publishedSnapshot:raw,lastSyncAt:new Date().toISOString(),projectionPolicyVersion:revision.projectionPolicyVersion};
   const receipt=state.receipts.find(r=>r.articleId===revision.articleId);assert(receipt);
   if(revision.promotion&&!receipt.promotionSlot){receipt.promotionSlot=revision.submittedSlot;receipt.stage='verified';}
@@ -373,7 +380,7 @@ export async function publishControlled(o){
  };
  for(const r of Object.values(sync.revisions))if((!approval||approval.id===r.articleId)&&['submitting','published'].includes(r.stage)){
   try{await finalize(r);}catch(error){
-   r.issue=Object.keys(r.columnAttempts??{}).length?'sync_revision_column_restore_pending':error.message==='sync_revision_column_membership_changed'?'sync_revision_column_membership_changed':'sync_unknown_revision_result';o.saveSync();
+   r.issue=error.message==='sync_revision_copyright_restore_pending'?error.message:Object.keys(r.columnAttempts??{}).length?'sync_revision_column_restore_pending':error.message==='sync_revision_column_membership_changed'?'sync_revision_column_membership_changed':'sync_unknown_revision_result';o.saveSync();
   }
  }
  if(!slot){feedback();return result();}
@@ -390,6 +397,7 @@ export async function publishControlled(o){
    assert(atom(frozen,revision.prepared)&&frozen.referenceVersion===revision.prepared.referenceVersion,'sync_revision_frozen_changed');
    const preview=await publisher.readDraft(revision.previewId);assert(atom(preview,revision.preview),'sync_revision_preview_edited');
    const current=await publisher.syncModel('read-article',{id:revision.articleId});
+   if(cfg.articlePropertyTags&&current.copyright_permission!==revision.expectedPublic.copyright_permission)throw Error('sync_revision_copyright_changed_before_update');
    if(current.title_image||current.comment_permission&&current.comment_permission!=='all'||current.creation_statement)throw Error('sync_public_settings_require_review');
    await publisher.syncModel('assert-published',{before:revision.expectedPublic,article:current});
    const primary=primaryColumn(revision),expected=acceptedColumns(revision.expectedPublic);

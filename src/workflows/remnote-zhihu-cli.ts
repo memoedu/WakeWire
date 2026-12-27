@@ -924,6 +924,23 @@ export class ZhihuPublisher implements ArticlePublisher {
   restoreRevisionColumn(args: Record<string, unknown>): Promise<{ id: string }> {
     return this.call("restore-revision-column", args);
   }
+  async ensurePublicationPermission(
+    id: string,
+    expected: Pick<CloudDraft, "title" | "text" | "format" | "tableOfContents">,
+    permission: "public" | "need_review" | "reserved" = "public",
+  ): Promise<void> {
+    if (!this.config.articlePropertyTags) return;
+    await this.syncModel("ensure-publication-permission", {
+      id,
+      permission,
+      expected: {
+        title: expected.title,
+        text: expected.text,
+        format: expected.format,
+        tableOfContents: expected.tableOfContents,
+      },
+    });
+  }
   readDraft(articleId: string): Promise<CloudDraft> {
     return this.call("read-draft", { articleId });
   }

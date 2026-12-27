@@ -304,6 +304,29 @@ describe('controlled article sync ownership and recovery',()=>{
   expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(0);
   expect(o.sync.revisions['123'].issue).toBe('sync_revision_column_membership_changed');
  });
+ it('restores the reviewed reposting permission after the editor resets it, with safe recovery',async()=>{
+  const o=await fixture();o.remote.copyright_permission='public';
+  await auditControlled(o);o.cfg.articlePropertyTags={};
+  const update=o.publisher.updatePublished;let attempts=0;
+  o.publisher.updatePublished=async args=>{const result=await update(args);o.remote.copyright_permission='need_review';return result;};
+  o.publisher.ensurePublicationPermission=async (id,expected,permission)=>{
+   expect(id).toBe('123');expect(expected.title).toBe(o.remote.title);expect(permission).toBe('public');
+   if(++attempts===1)throw Error('temporary failure');
+   o.remote.copyright_permission=permission;
+  };
+  expect((await publishControlled(o)).updated).toBe(0);
+  expect(o.sync.revisions['123'].stage).toBe('published');
+  expect(o.sync.revisions['123'].issue).toBe('sync_revision_copyright_restore_pending');
+  await publishControlled(o);expect(o.calls.update).toBe(1);expect(attempts).toBe(2);
+  expect(o.sync.revisions['123'].stage).toBe('completed');
+  expect(o.sync.articles['123'].publishedSnapshot.copyright_permission).toBe('public');
+ });
+ it('blocks publication after an intervening author change to reposting permission',async()=>{
+  const o=await fixture();o.remote.copyright_permission='public';
+  await auditControlled(o);o.cfg.articlePropertyTags={};o.remote.copyright_permission='reserved';
+  await publishControlled(o);expect(o.calls.update).toBe(0);
+  expect(o.sync.revisions['123'].issue).toBe('sync_revision_copyright_changed_before_update');
+ });
  it('adopts a verified successful timeout result without resubmitting and clears its issue',async()=>{
   const o=await fixture();await auditControlled(o);const real=o.publisher.updatePublished;
   o.publisher.updatePublished=async args=>{await real(args);throw Error('timeout after successful submission');};

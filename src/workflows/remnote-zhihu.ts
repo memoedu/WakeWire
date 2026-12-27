@@ -409,6 +409,11 @@ export interface ArticlePublisher {
   createDraft?(): Promise<{ id: string }>;
   readDraft?(id: string): Promise<CloudDraft>;
   writeDraft?(id: string, title: string, html: string, expected: CloudDraft): Promise<CloudDraft>;
+  ensurePublicationPermission?(
+    id: string,
+    expected: Pick<CloudDraft, "title" | "text" | "format" | "tableOfContents">,
+    permission?: "public" | "need_review" | "reserved",
+  ): Promise<void>;
   verify(id: string): Promise<{
     publishedEpoch?: number;
     id: string;
@@ -1581,6 +1586,7 @@ export async function runArticles(options: {
         result.url !== `https://zhuanlan.zhihu.com/p/${receipt.articleId}`
       )
         throw new Error("published article readback mismatch");
+      await publisher.ensurePublicationPermission?.(result.id, receipt);
       receipt.url = result.url;
       receipt.stage = "verified";
       save();
@@ -1833,6 +1839,7 @@ export async function runArticles(options: {
     verified.url !== `https://zhuanlan.zhihu.com/p/${result.id}`
   )
     throw new Error("published article readback mismatch");
+  await publisher.ensurePublicationPermission?.(verified.id, prepared);
   receipt.url = verified.url;
   receipt.stage = "verified";
   save();

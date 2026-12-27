@@ -88,6 +88,9 @@ def main(request):
         if action=='change-property':
             from zhihu_article_properties import change_property
             return change_property(client,adapter,cfg['accountId'],request['id'],request['change'],request['expected'])
+        if action=='ensure-publication-permission':
+            from zhihu_article_properties import ensure_publication_permission
+            return ensure_publication_permission(client,adapter,cfg['accountId'],request['id'],request['permission'],request['expected'])
         if action=='read-article':
             article_id=request['id']
             if not re.fullmatch(r'\d+',article_id):raise ValueError('sync_invalid_article_id')

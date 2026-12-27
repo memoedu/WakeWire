@@ -194,6 +194,26 @@ class AdapterTests(unittest.TestCase):
         with patch.object(adapter,'read_draft',return_value={**preview,'text':'Edited preview'}),patch.object(adapter,'publish_article_content') as publish:
             with self.assertRaisesRegex(ValueError,'revision_preview_changed'):adapter.update_published(client,request,'owner')
             publish.assert_not_called()
+    def test_publication_permission_restores_only_the_verified_article(self):
+        from zhihu_article_properties import ensure_publication_permission
+        client, request, preview = self.revision_fixture()
+        article = {**request['expectedPublic'], 'title': preview['title'],
+                   'content': request['html'], 'copyright_permission': 'need_review'}
+        restored = {**article, 'copyright_permission': 'public'}
+        client._get.side_effect = [article, article, restored]
+        result = ensure_publication_permission(client, adapter, 'owner', '123', 'public', preview)
+        self.assertEqual(result['permission'], 'public')
+        client._session.put.assert_called_once()
+        self.assertEqual(client._session.put.call_args.kwargs['data'], {'copyright_permission': 'public'})
+        client._session.put.reset_mock()
+        client._get.side_effect = [restored, restored]
+        ensure_publication_permission(client, adapter, 'owner', '123', 'public', preview)
+        client._session.put.assert_not_called()
+        client._get.side_effect = [article, {**article, 'title': 'Changed during publication'}]
+        with self.assertRaisesRegex(ValueError, 'article_permission_body_changed'):
+            ensure_publication_permission(client, adapter, 'owner', '123', 'public', preview)
+        client._session.put.assert_not_called()
+
     def test_revision_preserves_unsupported_existing_settings_by_stopping(self):
         client,request,preview=self.revision_fixture();client._get.return_value={**request['expectedPublic'],'title_image':'https://example.org/cover.jpg'}
         with patch.object(adapter,'publish_article_content') as publish:
