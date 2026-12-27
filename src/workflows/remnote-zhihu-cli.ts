@@ -1035,9 +1035,8 @@ async function controlledHook(
           killer.on("error", () => child.kill());
         } else child.kill();
       };
-      const timer = setTimeout(() => {
-        stop("sync_hook_timeout_requires_review");
-      }, 600000);
+      const idleTimeout = () => setTimeout(() => stop("sync_hook_timeout_requires_review"), 600000);
+      let timer = idleTimeout();
       child.stdout.on("data", (data: string) => {
         output += data;
         if (output.length > 16384) {
@@ -1047,7 +1046,12 @@ async function controlledHook(
       child.stderr.setEncoding("utf8");
       let diagnostic = "";
       child.stderr.on("data", (data: string) => {
-        if (diagnostic.length < 4096) diagnostic += data;
+        if (!stopped && data.includes("controlled_sync_progress\n")) {
+          clearTimeout(timer);
+          timer = idleTimeout();
+        }
+        if (diagnostic.length < 4096)
+          diagnostic += data.replaceAll("controlled_sync_progress\n", "");
       });
       child.on("error", () => {
         clearTimeout(timer);

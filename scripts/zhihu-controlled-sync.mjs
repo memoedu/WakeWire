@@ -50,6 +50,10 @@ export async function auditControlled(o){
  const entries=[...state.receipts.filter(r=>(!r.legacyArchived||cfg.unified)&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
   ...(state.drafts??[]).filter(d=>d.draftId&&d.status!=='published'&&!completed.has(d.source.remId)&&d.reviewMode==='automatic'&&eligible.has(d.source.remId)).map(d=>({id:d.draftId,source:d.source,published:false,draft:d}))]
   .filter(item=>!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)));
+ const interrupted=entries.findIndex(item=>item.id===sync.auditCursor);
+ if(interrupted>=0)entries.push(...entries.splice(0,interrupted+1));
+ const entryIds=new Set(entries.map(item=>item.id));
+ const partialReports=new Map((state.syncFeedback?.articles??[]).filter(row=>entryIds.has(row.articleId)).map(row=>[row.articleId,row]));
  if(cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
   try{
    const tagged=await readOnly(()=>reader.tagged(cfg.articlePropertyTags.pinned));
@@ -58,6 +62,9 @@ export async function auditControlled(o){
  }
  for(const item of entries){
   let title=item.source.nodes[0].text;
+  // If an individual item stalls, begin the next audit with its successor.
+  // Existing operation and revision recovery fences still guard this item.
+  sync.auditCursor=item.id;o.saveSync();
   try{
    if(sync.operations[item.id])throw Error('sync_pending_operation_requires_review');
    const pending=sync.revisions[item.id];
@@ -292,8 +299,16 @@ export async function auditControlled(o){
    if(item.draft&&item.draft.status==='ready'){item.draft.status='review';item.draft.reviewMode='automatic';}
    for(const review of state.reviews??[])if(review.sourceRemId===item.source.remId&&review.status==='approved')review.status='blocked';
    report(item.id,title,'blocked',code,revision?.previewId??(!item.published?item.id:undefined));o.saveSync();o.saveState();
+  }finally{
+   const latest=reports.at(-1);
+   if(latest?.articleId===item.id)partialReports.set(item.id,latest);
+   else partialReports.delete(item.id);
+   const rows=[...partialReports.values()];
+   state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync-progress',articles:rows,issues:rows.filter(row=>row.issues.length).length};
+   o.saveState();o.progress?.();
   }
  }
+ delete sync.auditCursor;o.saveSync();
  state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:reports,issues:reports.filter(r=>r.issues.length).length};
  o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
 }
@@ -436,6 +451,7 @@ async function main(){
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+  progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
