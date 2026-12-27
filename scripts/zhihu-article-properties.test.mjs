@@ -66,4 +66,17 @@ describe('published article property synchronization',()=>{
   expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
   expect(o.sync.properties[receipt.articleId].pinned).toBe(true);
  });
+ it('maps an existing remote column to its local tag and propagates an explicit tag removal',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  root.tags=[];
+  article.copyright_permission='public';
+  article.contributions=[{state:'accepted',column:{id:'col'}}];
+  expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
+  expect(calls).toEqual([]);
+  expect(root.tags.map(tag=>tag.tagRemId)).toContain('col-tag');
+  root.tags=root.tags.filter(tag=>tag.tagRemId!=='col-tag');
+  await syncArticleProperties(o,receipt,article);
+  expect(calls).toEqual([{field:'column',column:'col',value:false}]);
+  expect(receipt.columnIds).toEqual([]);
+ });
 });
