@@ -19,6 +19,16 @@ function resolve(local,remote,previous,initial){
  throw Error('sync_article_property_conflict');
 }
 
+async function physicalColumn(reader,root,columns,legacyArchived){
+ const direct=columns.find(column=>column.documentRemId===root.parentRemId);
+ if(direct||!columns.length||!legacyArchived||!root.parentRemId)return direct;
+ // Historical articles may still live in the column's former archive bucket.
+ const bucket=await reader.read(root.parentRemId);
+ assert.equal(bucket.remId,root.parentRemId,'sync_article_tag_identity_changed');
+ if(bucket.remType!=='portal'&&['已发布','撰写中'].includes(bucket.title))
+  return columns.find(column=>column.documentRemId===bucket.parentRemId);
+}
+
 export async function syncArticleProperties(o,receipt,article){
  const {cfg,reader,publisher,sync}=o;
  const bindings=cfg.articlePropertyTags;
@@ -45,12 +55,13 @@ export async function syncArticleProperties(o,receipt,article){
  const issues=[];
  if(pinTag&&desiredPin===null)issues.push('sync_article_pin_state_unknown');
  const columnBindings=reader.columnDocuments??[];
+ const physical=await physicalColumn(reader,root,columnBindings,receipt.legacyArchived);
  const priorColumns=previous?.columns??{};
  const desiredColumns={};
  for(const column of columnBindings){
-  const local=existing.has(column.documentRemId)||root.parentRemId===column.documentRemId;
+  const local=existing.has(column.documentRemId)||physical?.id===column.id;
   const remote=current.columns.includes(column.id);
-  desiredColumns[column.id]=root.parentRemId===column.documentRemId
+  desiredColumns[column.id]=physical?.id===column.id
    ?true:resolve(local,remote,priorColumns[column.id],local||remote);
  }
  const changes=[];
@@ -81,17 +92,19 @@ export async function syncArticleProperties(o,receipt,article){
  const desiredTags=new Set([bindings.permission[desiredPermission]]);
  if(issues.length||pinDeferred)desiredPin=null;
  if(desiredPin===true)desiredTags.add(bindings.pinned);
- for(const column of columnBindings)if(desiredColumns[column.id])desiredTags.add(column.documentRemId);
+ for(const column of columnBindings)if(desiredColumns[column.id]&&physical?.id!==column.id)desiredTags.add(column.documentRemId);
  const ownedTags=new Set([...permissions.map(([,id])=>id),...columnBindings.map(column=>column.documentRemId)]);
  if(desiredPin!==null)ownedTags.add(bindings.pinned);
  const add=[...desiredTags].filter(id=>!existing.has(id));
  const remove=[...ownedTags].filter(id=>existing.has(id)&&!desiredTags.has(id));
  if(add.length||remove.length){
   const before=await reader.read(sourceId);
+  assert(before.parentRemId===root.parentRemId&&(await physicalColumn(reader,before,columnBindings,receipt.legacyArchived))?.id===physical?.id,'sync_article_column_parent_changed');
   assert(equal((before.tags??[]).map(tag=>tag.tagRemId).sort(),[...existing].sort()),'sync_article_tags_changed_before_write');
   await reader.updateTags(sourceId,add,remove);
   const after=await reader.read(sourceId);
   const actual=new Set((after.tags??[]).map(tag=>tag.tagRemId));
+  assert(after.parentRemId===root.parentRemId&&(await physicalColumn(reader,after,columnBindings,receipt.legacyArchived))?.id===physical?.id,'sync_article_column_parent_changed');
   assert(add.every(id=>actual.has(id))&&remove.every(id=>!actual.has(id))
    &&[...existing].filter(id=>!remove.includes(id)).every(id=>actual.has(id)),'sync_article_tags_readback_mismatch');
  }
@@ -100,7 +113,6 @@ export async function syncArticleProperties(o,receipt,article){
  if(!current.columns.includes(receipt.columnId))receipt.columnId=current.columns[0]??'';
  if(reader.columnDocuments){
   receipt.source.columnTargets=columnBindings.filter(column=>current.columns.includes(column.id));
-  const physical=columnBindings.find(column=>column.documentRemId===root.parentRemId);
   if(physical)receipt.source.columnParent=physical;
   else if(!receipt.source.nestedParentRemId)delete receipt.source.columnParent;
  }

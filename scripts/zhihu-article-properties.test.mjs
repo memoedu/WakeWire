@@ -79,4 +79,43 @@ describe('published article property synchronization',()=>{
   expect(calls).toEqual([{field:'column',column:'col',value:false}]);
   expect(receipt.columnIds).toEqual([]);
  });
+ it('uses a direct parent as column membership without repeating its tag',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  root.parentRemId='col-tag';
+  root.tags=['col-tag','other-tag','public','unrelated'].map(tagRemId=>({tagRemId,name:tagRemId}));
+  o.reader.columnDocuments.push({id:'other',documentRemId:'other-tag',title:'Other'});
+  article.copyright_permission='public';
+  article.contributions=['col','other'].map(id=>({state:'accepted',column:{id}}));
+  for(let i=0;i<2;i++){
+   expect((await syncArticleProperties(o,receipt,article)).issues).toEqual([]);
+   expect(root.tags.map(tag=>tag.tagRemId)).toEqual(['other-tag','public','unrelated']);
+   expect(receipt.columnIds).toEqual(['col','other']);
+   expect(receipt.source.columnParent.documentRemId).toBe('col-tag');
+  }
+  expect(calls).toEqual([]);
+ });
+ it('restores an absent remote parent column without adding a redundant local tag',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  root.parentRemId='col-tag';root.tags=[{tagRemId:'public',name:'Public'}];
+  article.copyright_permission='public';
+  await syncArticleProperties(o,receipt,article);
+  expect(calls).toEqual([{field:'column',column:'col',value:true}]);
+  expect(root.tags.map(tag=>tag.tagRemId)).toEqual(['public']);
+  expect(receipt.columnIds).toEqual(['col']);
+ });
+ it('recognizes an existing column archive bucket and removes only the redundant tag',async()=>{
+  const {o,root,receipt,article,calls}=fixture();
+  root.parentRemId='archive';receipt.legacyArchived=true;
+  root.tags=['col-tag','other-tag','public'].map(tagRemId=>({tagRemId,name:tagRemId}));
+  const originalRead=o.reader.read;
+  o.reader.read=async id=>id==='archive'?{remId:'archive',parentRemId:'col-tag',title:'已发布',remType:'document'}:originalRead(id);
+  o.reader.columnDocuments.push({id:'other',documentRemId:'other-tag',title:'Other'});
+  article.copyright_permission='public';
+  article.contributions=['col','other'].map(id=>({state:'accepted',column:{id}}));
+  for(let i=0;i<2;i++)await syncArticleProperties(o,receipt,article);
+  expect(root.tags.map(tag=>tag.tagRemId)).toEqual(['other-tag','public']);
+  expect(receipt.source.columnParent.documentRemId).toBe('col-tag');
+  expect(receipt.columnIds).toEqual(['col','other']);
+  expect(calls).toEqual([]);
+ });
 });
