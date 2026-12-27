@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { ArticleNode, ArticleState } from "./remnote-zhihu.js";
 
 type Run = Record<string, unknown>;
-type Target = { label: string; url?: string };
+type ReferenceStatus = "[此文未发布]" | "[此文待发布]";
+type Target = { label: string; status?: ReferenceStatus; url?: string };
 type PublicArticle = {
   id: string | number;
   title: string;
@@ -64,7 +65,10 @@ export async function projectReferences(
         /^\s*[%％]/u.test(raw),
     );
     const name = raw === id || internal.test(raw) ? "" : label(raw);
-    let value: Target = { label: name + (pending ? "（待发布）" : "（未发布）") };
+    let value: Target = {
+      label: name ? `「${name}」` : "",
+      status: pending ? "[此文待发布]" : "[此文未发布]",
+    };
     if (receipt && ["verified", "archived"].includes(receipt.stage)) {
       const articleId = receipt.articleId;
       if (
@@ -83,20 +87,66 @@ export async function projectReferences(
       ) {
         const title = label(article.title);
         if (!title) throw Error("reference_unresolved");
-        value = { label: title, url: receipt.url };
-      } else value = { label: `${name}（未发布）` };
+        value = { label: `「${title}」`, url: receipt.url };
+      } else value = { ...value, status: "[此文未发布]" };
     }
     resolved.set(id, value);
     return value;
   }
   const projected: ArticleNode[] = [];
   for (const node of nodes) {
+    const runs: Run[] = [];
+    let referenceBoundary = false;
+    const append = (run: Run) => {
+      if (referenceBoundary && typeof run.text === "string") {
+        run = { ...run, text: run.text.replace(/^ +/u, "") };
+        if (!run.text) return;
+      }
+      referenceBoundary = false;
+      runs.push(run);
+    };
+    const appendReference = (value: Target, style: Run = {}) => {
+      const previous = runs.at(-1);
+      if (previous && typeof previous.text === "string") {
+        previous.text = previous.text.replace(/ +$/u, "");
+        if (!previous.text) runs.pop();
+      }
+      runs.push({ text: " " });
+      if (value.label) {
+        const text = { ...style, text: value.label };
+        runs.push(
+          value.url && node.depth > 0 ? { type: "link", url: value.url, children: [text] } : text,
+        );
+      }
+      if (value.status) {
+        if (value.label) runs.push({ text: " " });
+        runs.push(
+          node.depth > 0
+            ? {
+                type: "math",
+                tex: `\\color{#0000ff}{\\text{${value.status}}}`,
+                display: false,
+                referenceStatus: value.status,
+              }
+            : { text: value.status },
+        );
+      }
+      runs.push({ text: " " });
+      referenceBoundary = true;
+    };
+    const displayText = () =>
+      runs
+        .map(
+          (r) =>
+            r.text ??
+            r.referenceStatus ??
+            (Array.isArray(r.children) ? r.children.map((c) => c.text).join("") : (r.tex ?? "")),
+        )
+        .join("");
     if (node.nestedDocumentRef) {
       const value = await target(node.remId, node.text);
-      const runs = value.url
-        ? [{ type: "link", url: value.url, children: [{ text: value.label }] }]
-        : [{ text: value.label }];
-      projected.push({ ...node, text: value.label, richText: runs, inlineRefs: [], tags: [] });
+      appendReference(value);
+      projected.push({ ...node, text: displayText(), richText: runs, inlineRefs: [], tags: [] });
       continue;
     }
     const refs = node.inlineRefs ?? [];
@@ -104,12 +154,8 @@ export async function projectReferences(
     const render = async (id: string, raw: string, style: Run = {}) => {
       const value = await target(id, raw);
       used.add(id);
-      const text = { ...style, text: value.label };
-      return value.url && node.depth > 0
-        ? { type: "link", url: value.url, children: [text] }
-        : text;
+      appendReference(value, style);
     };
-    const runs: Run[] = [];
     for (const run of node.richText ?? [{ text: refs.length ? node.title : node.text }]) {
       if (run.type === "link" && typeof run.url === "string" && internal.test(run.url)) {
         const url = new URL(run.url);
@@ -127,15 +173,15 @@ export async function projectReferences(
         const raw = Array.isArray(run.children)
           ? run.children.map((c) => c.text ?? "").join("")
           : "";
-        runs.push(await render(id, raw));
+        await render(id, raw);
       } else if (typeof run.text === "string") {
         let from = 0;
         for (const match of run.text.matchAll(token)) {
           if (match[3]) {
             const id = match[3].split("/").at(-1);
             if (!id) throw Error("reference_unresolved");
-            if (match.index > from) runs.push({ ...run, text: run.text.slice(from, match.index) });
-            runs.push(await render(id, match[2] ?? "", run));
+            if (match.index > from) append({ ...run, text: run.text.slice(from, match.index) });
+            await render(id, match[2] ?? "", run);
             from = match.index + match[0].length;
             continue;
           }
@@ -146,12 +192,12 @@ export async function projectReferences(
           );
           const ref = refs.find((r) => ids.has(r.targetRemId));
           if (!ref || ids.size !== 1) throw Error("reference_unresolved");
-          if (match.index > from) runs.push({ ...run, text: run.text.slice(from, match.index) });
-          runs.push(await render(ref.targetRemId, ref.text, run));
+          if (match.index > from) append({ ...run, text: run.text.slice(from, match.index) });
+          await render(ref.targetRemId, ref.text, run);
           from = match.index + match[0].length;
         }
-        if (!from || from < run.text.length) runs.push({ ...run, text: run.text.slice(from) });
-      } else runs.push(run);
+        if (!from || from < run.text.length) append({ ...run, text: run.text.slice(from) });
+      } else append(run);
     }
     if (refs.some((r) => !used.has(r.targetRemId)) || internal.test(JSON.stringify(runs)))
       throw Error("reference_unresolved");
@@ -159,14 +205,7 @@ export async function projectReferences(
       projected.push(node);
       continue;
     }
-    const text = runs
-      .map(
-        (r) =>
-          r.text ??
-          (Array.isArray(r.children) ? r.children.map((c) => c.text).join("") : (r.tex ?? "")),
-      )
-      .join("");
-    projected.push({ ...node, text, richText: runs, inlineRefs: [] });
+    projected.push({ ...node, text: displayText(), richText: runs, inlineRefs: [] });
   }
   const referenceVersion = createHash("sha256")
     .update(JSON.stringify([...resolved]))

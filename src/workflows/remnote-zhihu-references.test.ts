@@ -37,14 +37,20 @@ describe("Zhihu reference rendering", () => {
     const before = structuredClone(a);
     const read = vi.fn(publicRead);
     const initial = await projectReferences(a, state, "author", read);
-    expect(initial.nodes[0]?.text).toBe("50% Second（待发布） and Second（待发布）");
+    expect(initial.nodes[0]?.text).toBe("50% 「Second」 [此文待发布] and 「Second」 [此文待发布] ");
+    expect(initial.nodes[0]?.richText).toContainEqual({
+      type: "math",
+      tex: "\\color{#0000ff}{\\text{[此文待发布]}}",
+      display: false,
+      referenceStatus: "[此文待发布]",
+    });
     expect(read).not.toHaveBeenCalled();
     state.receipts.push(receipt("a", "101"));
     const second = await projectReferences(b, state, "author", read);
-    expect(second.nodes[0]?.richText?.[1]).toEqual({
+    expect(second.nodes[0]?.richText?.[2]).toEqual({
       type: "link",
       url: "https://zhuanlan.zhihu.com/p/101",
-      children: [{ text: "Published 101", bold: true }],
+      children: [{ text: "「Published 101」", bold: true }],
     });
     expect(read).toHaveBeenCalledTimes(1);
     state.receipts.push(receipt("b", "202"));
@@ -60,18 +66,18 @@ describe("Zhihu reference rendering", () => {
     const rows = body("target", "★Private");
     const state: ArticleState = { receipts: [] };
     const value = await projectReferences(rows, state, "author", publicRead);
-    expect(value.nodes[0]?.text).toContain("Private（未发布）");
+    expect(value.nodes[0]?.text).toContain("「Private」 [此文未发布]");
     const row = rows[0] as ArticleNode;
     row.richText = [
       { type: "link", url: "https://www.remnote.com/a/target", children: [{ text: "%%Private" }] },
     ];
-    expect((await projectReferences(rows, state, "author", publicRead)).nodes[0]?.richText).toEqual(
-      [{ text: "Private（待发布）" }],
+    expect((await projectReferences(rows, state, "author", publicRead)).nodes[0]?.text).toBe(
+      " 「Private」 [此文待发布] ",
     );
     state.receipts.push(receipt("target", "300"));
     row.richText = [{ text: "See https://www.remnote.com/a/target" }];
     expect(
-      (await projectReferences(rows, state, "author", publicRead)).nodes[0]?.richText?.[1]?.url,
+      (await projectReferences(rows, state, "author", publicRead)).nodes[0]?.richText?.[2]?.url,
     ).toBe("https://zhuanlan.zhihu.com/p/300");
   });
   it("rejects ambiguity, mismatched ownership and missing public visibility", async () => {
@@ -82,7 +88,7 @@ describe("Zhihu reference rendering", () => {
       ...(await publicRead(id)),
       is_visible: false,
     }));
-    expect(hidden.nodes[0]?.text).toContain("Same（未发布）");
+    expect(hidden.nodes[0]?.text).toContain("「Same」 [此文未发布]");
     expect(JSON.stringify(hidden.nodes[0]?.richText)).not.toContain("http");
     rows[0]?.inlineRefs?.push({ targetRemId: "other", text: "%Same" });
     await expect(projectReferences(rows, state, "author", publicRead)).rejects.toThrow(
@@ -105,7 +111,7 @@ it("projects a nested Document as a plain structural link only after public veri
   const state: ArticleState = { receipts: [] };
   const waiting = await projectReferences(rows, state, "author", publicRead);
   expect(waiting.nestedLinksReady).toBe(false);
-  expect(waiting.nodes[0]?.text).toBe("Child（待发布）");
+  expect(waiting.nodes[0]?.text).toBe(" 「Child」 [此文待发布] ");
   state.receipts.push(receipt("child", "123"));
   const ready = await projectReferences(rows, state, "author", publicRead);
   expect(ready.nestedLinksReady).toBe(true);
@@ -113,11 +119,13 @@ it("projects a nested Document as a plain structural link only after public veri
     depth: 2,
     nestedDocumentRef: true,
     richText: [
+      { text: " " },
       {
         type: "link",
         url: "https://zhuanlan.zhihu.com/p/123",
-        children: [{ text: "Published 123" }],
+        children: [{ text: "「Published 123」" }],
       },
+      { text: " " },
     ],
   });
   expect(ready.referenceVersion).not.toBe(waiting.referenceVersion);
