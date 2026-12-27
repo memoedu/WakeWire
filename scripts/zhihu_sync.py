@@ -1,14 +1,37 @@
 """JSON-only directional synchronization helpers; credentials never leave the local client."""
 import importlib.util,json,re,sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zhihu_sync_model import plan_article,rows_from_html
 from zhihu_article_format import normalize,format_structure
+from zhihu_cli.exceptions import DataFetchError, LoginError
 
 spec=importlib.util.spec_from_file_location('sync_adapter',Path(__file__).with_name('zhihu-client.py'))
 adapter=importlib.util.module_from_spec(spec);spec.loader.exec_module(adapter)
 FOOTER=re.compile(r'(<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p>)(<p(?:\s[^>]*)?>第\d+\s*篇\s*\|\s*day\s*\d+</p>)?<p(?:\s[^>]*)?>首次发布时间：(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}|待发布)</p>\s*$')
 
 DRAFT_FOOTER=re.compile(r'<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p><p(?:\s[^>]*)?>(初稿完成于|初稿写于) (\d{4}\.\d{2}\.\d{2}(?: \d{2}:\d{2})?)</p>\s*$')
+SERIES_TITLE=re.compile(r'（(第\d+\s*篇\s*\|\s*day\s*\d+)）$')
+
+def legacy_footer_transition(before, article):
+    """Recognize the author's verifiable migration from a series title to a footer."""
+    previous_series = SERIES_TITLE.search(before['title'])
+    footer = FOOTER.search(article['content'])
+    if not previous_series or not footer or FOOTER.search(before['content']):
+        return None
+    series = re.search(r'第\d+\s*篇\s*\|\s*day\s*\d+', footer[2] or '')
+    same_series = series and re.sub(r'\s+', '', series[0]) == re.sub(r'\s+', '', previous_series[1])
+    created = article.get('created')
+    published_at = (datetime.fromtimestamp(created, timezone(timedelta(hours=8))).strftime('%Y.%m.%d %H:%M')
+                    if type(created) in (int, float) else None)
+    if (not same_series or article['title'] != before['title'][:previous_series.start()]
+            or str(before['id']) != str(article['id']) or article.get('state') != 'published'
+            or not before.get('author', {}).get('id')
+            or before.get('author', {}).get('id') != article.get('author', {}).get('id')
+            or before.get('created') != created or footer[3] != published_at):
+        raise ValueError('sync_legacy_footer_transition_requires_review')
+    return {'baseline': {**before, 'title': article['title'], 'content': before['content'] + footer[0]},
+            'firstPublishedAt': published_at, 'seriesLabel': series[0]}
 
 def unified_body(article, expected):
     html=article['content']
@@ -49,6 +72,8 @@ def main(request):
     if action=='reconcile':
         from zhihu_sync_merge import reconcile
         return reconcile(request,project,split)
+    if action=='legacy-footer-transition':
+        return legacy_footer_transition(request['before'], request['article'])
     if action=='metadata':
         html,footer=split(request['article'])
         if not footer or request.get("plainBody"):return {'body':html,'firstPublishedAt':None,'seriesLabel':None}
@@ -86,7 +111,8 @@ def main(request):
         return {'verified':True,'nodes':len(source['nodes']),'visibleNodes':len(plan['nodes']),'publicationFooter':plan['publicationFooter'],'retainedOriginalNodes':len(before['nodes'])}
     cfg=json.loads(Path(request['configFile']).read_text(encoding='utf-8-sig')) if request.get('configFile') else {'cookieSnapshot':request['snapshotPath'],'accountId':request['expectedAccountId']}
     with adapter.load_client(cfg['cookieSnapshot']) as client:
-        if client.get_self_info()['id']!=cfg['accountId']:raise ValueError('sync_account_changed')
+        account=client.get_self_info()
+        if account['id']!=cfg['accountId']:raise ValueError('sync_account_changed')
         if action=='change-property':
             from zhihu_article_properties import change_property
             return change_property(client,adapter,cfg['accountId'],request['id'],request['change'],request['expected'])
@@ -97,10 +123,36 @@ def main(request):
             article_id=request['id']
             if not re.fullmatch(r'\d+',article_id):raise ValueError('sync_invalid_article_id')
             suffix='/draft' if request.get('draft') else ''
-            article=client._get(f'https://zhuanlan.zhihu.com/api/articles/{article_id}{suffix}')
+            try:
+                article=client._get(f'https://zhuanlan.zhihu.com/api/articles/{article_id}{suffix}')
+            except DataFetchError as error:
+                if not suffix and re.match(r'^API request failed with status 404:',str(error)):
+                    raise ValueError('sync_article_not_found') from error
+                raise
             if str(article.get('id'))!=article_id or article.get('author',{}).get('id')!=cfg['accountId'] or article.get('content_need_truncated'):
                 raise ValueError('sync_article_identity_changed')
             return article
+        if action=='confirm-article-absence':
+            article_id=request['id']
+            if not re.fullmatch(r'[1-9]\d*',article_id):raise ValueError('sync_invalid_article_id')
+            response=client._session.get(f'https://zhuanlan.zhihu.com/api/articles/{article_id}',timeout=15)
+            if response.status_code in (401,403):raise LoginError('article identity verification refused')
+            if response.status_code==200:return {'absent':False}
+            if response.status_code!=404:raise ValueError('sync_article_absence_unconfirmed')
+            offset=0
+            seen=set()
+            for _ in range(100):
+                page=client.get_user_articles(account['url_token'],offset=offset,limit=20)
+                items=page.get('data',[])
+                ids=[str(item['id']) for item in items]
+                if article_id in ids:return {'absent':False}
+                if len(set(ids))!=len(ids) or seen.intersection(ids):raise ValueError('sync_article_inventory_incomplete')
+                seen.update(ids)
+                if page.get('paging',{}).get('is_end') is True:
+                    return {'absent':True,'detailStatus':404,'inventoryCount':len(seen)}
+                if not items:break
+                offset+=len(items)
+            raise ValueError('sync_article_inventory_incomplete')
         if action=='read-published':
             ids=request['ids']
             if not ids or len(ids)>100 or len(set(ids))!=len(ids):raise ValueError('sync_invalid_article_scope')

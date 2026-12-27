@@ -1,5 +1,6 @@
 """Conflicts and publication metadata must not become silent source overwrites."""
 import copy,unittest
+from unittest.mock import MagicMock, patch
 from zhihu_sync import main
 
 def fixture():
@@ -10,6 +11,59 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_missing_article_requires_complete_authenticated_inventory(self):
+        from zhihu_sync import adapter
+        client=MagicMock()
+        client.__enter__.return_value=client
+        client.get_self_info.return_value={'id':'owner','url_token':'owned'}
+        client._session.get.return_value.status_code=404
+        client.get_user_articles.side_effect=[{'data':[{'id':'111'}],'paging':{'is_end':False}},
+                                              {'data':[{'id':'222'}],'paging':{'is_end':True}}]
+        request={'action':'confirm-article-absence','id':'123','snapshotPath':'fixture','expectedAccountId':'owner'}
+        with patch.object(adapter,'load_client',return_value=client):
+            self.assertEqual(main(request),{'absent':True,'detailStatus':404,'inventoryCount':2})
+            client.get_user_articles.side_effect=[{'data':[{'id':'123'}],'paging':{'is_end':True}}]
+            self.assertEqual(main(request),{'absent':False})
+            client.get_user_articles.side_effect=[{'data':[],'paging':{'is_end':False}}]
+            with self.assertRaisesRegex(ValueError,'sync_article_inventory_incomplete'):main(request)
+
+    def test_legacy_series_title_migrates_verified_metadata_and_hydrates_old_runs(self):
+        from datetime import datetime, timezone, timedelta
+        from zhihu_sync import adapter
+        source, _ = fixture()
+        source['nodes'][1].update(text='Independent body with **bold content** for historical verification',
+                                  richText=[{'text':'Independent body with '},{'text':'bold content','bold':True},
+                                            {'text':' for historical verification'}])
+        legacy=copy.deepcopy(source)
+        for node in legacy['nodes']:del node['richText']
+        created=int(datetime(2026,1,1,12,0,tzinfo=timezone(timedelta(hours=8))).timestamp())
+        before={'id':'123','title':'Title（第2 篇 | day 1）','content':adapter.prepare(legacy['nodes'])['html'],
+                'created':created,'author':{'id':'owner'},'state':'published'}
+        actual={**before,'title':'Title','content':before['content']+'<p><br/></p><p>第2 篇 | day 1</p><p>首次发布时间：2026.01.01 12:00</p>'}
+        migrated=main({'action':'legacy-footer-transition','before':before,'article':actual})
+        self.assertEqual(migrated['firstPublishedAt'],'2026.01.01 12:00')
+        self.assertEqual(migrated['seriesLabel'],'第2 篇 | day 1')
+        result=main({'action':'reconcile','baselineSource':legacy,'source':source,
+                     'baselineArticle':migrated['baseline'],'article':actual})
+        self.assertIn(result['direction'],('none','local','converged'))
+        self.assertNotIn('richText',legacy['nodes'][1])
+        with self.assertRaisesRegex(ValueError,'sync_legacy_footer_transition_requires_review'):
+            main({'action':'legacy-footer-transition','before':before,'article':{**actual,'created':created+60}})
+
+    def test_independently_equal_structure_does_not_create_duplicate_nodes(self):
+        from zhihu_sync import adapter
+        base,_=fixture(); base['nodes'][1].update(text='First independent body',richText=[{'text':'First independent body'}])
+        base['nodes'].append({'remId':'tail','text':'Second independent body','parentRemId':'root','depth':1,'richText':[{'text':'Second independent body'}]})
+        local=copy.deepcopy(base)
+        wrapper={'remId':'section','text':'Shared section','parentRemId':'root','depth':1,'richText':[{'text':'Shared section'}]}
+        local['nodes'].insert(1,wrapper)
+        for node in local['nodes'][2:]:node.update(parentRemId='section',depth=2)
+        before={'id':'123','title':'Title','content':adapter.prepare(base['nodes'])['html']}
+        remote={**before,'content':adapter.prepare(local['nodes'])['html']}
+        result=main({'action':'reconcile','plainBody':True,'baselineSource':base,'source':local,'baselineArticle':before,'article':remote})
+        self.assertEqual(result['direction'],'converged')
+        self.assertNotIn('pullPlan',result)
+
     def test_label_only_revision_and_concurrent_editor_change(self):
         base,article=fixture()
         current=copy.deepcopy(base)
@@ -21,6 +75,21 @@ class SyncHelperTests(unittest.TestCase):
         result=main(request)
         self.assertEqual(result["direction"],"conflict")
         self.assertNotIn("pullPlan", result)
+
+    def test_matching_remote_body_still_applies_the_current_writing_label(self):
+        from zhihu_sync import adapter
+        base,_=fixture()
+        base['nodes'][1].update(text='An independent original article body',richText=[{'text':'An independent original article body'}],remType='text')
+        local=copy.deepcopy(base)
+        local['nodes'][1].update(text='An independently revised article body',richText=[{'text':'An independently revised article body'}],
+                                 writingLabel=r'\color{#24669b}{\text{题外话}}')
+        plain=copy.deepcopy(local);del plain['nodes'][1]['writingLabel']
+        before={'id':'123','title':'Title','content':adapter.prepare(base['nodes'])['html']}
+        actual={**before,'content':adapter.prepare(plain['nodes'])['html']}
+        request={'action':'reconcile','plainBody':True,'baselineSource':base,'source':local,'baselineArticle':before,'article':actual}
+        self.assertEqual(main(request)['direction'],'local')
+        request['article']={**actual,'content':adapter.prepare(local['nodes'])['html']}
+        self.assertEqual(main(request)['direction'],'converged')
 
     def test_minute_draft_footer_round_trip(self):
         from zhihu_sync import adapter
