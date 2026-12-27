@@ -246,6 +246,70 @@ it("discovers every tagged column Document, creates missing names once, and reso
   }
 });
 
+it("verifies the exact self-query and empty result wrappers before omitting a derived Portal", async () => {
+  const reader = new ArticleRemNoteMcp();
+  const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
+  const empty = {
+    text: [],
+    backText: null,
+    children: [],
+    refs: [],
+    tags: [],
+    sources: [],
+    aliases: [],
+    meta: { document: false, folder: false, cardItem: false, todo: false },
+  };
+  const query = {
+    ...empty,
+    id: "view",
+    parentId: "article",
+    type: 6,
+    portalType: 4,
+    text: ["query:", { i: "q", _id: "article" }],
+    refs: ["article"],
+    children: ["wrapper"],
+    portal: ["wrapper"],
+  };
+  const wrapper = {
+    ...empty,
+    id: "wrapper",
+    parentId: "view",
+    type: 6,
+    portal: ["unrelated-target"],
+  };
+  const call = vi
+    .spyOn(Client.prototype, "callTool")
+    .mockImplementation(async ({ name, arguments: args }) => ({
+      content: [],
+      structuredContent:
+        name === "remnote_status"
+          ? { knowledgeBaseId: "kb" }
+          : {
+              kbId: "kb",
+              nodes:
+                args?.remIds && Array.isArray(args.remIds)
+                  ? args.remIds.map((id) => (id === "view" ? query : wrapper))
+                  : [],
+            },
+    }));
+  try {
+    await reader.connect("http://localhost/mcp", "kb");
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(true);
+    expect(await reader.isDerivedBacklinkPortal("view", "another")).toBe(false);
+    wrapper.text = ["authored content"] as never[];
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(false);
+    wrapper.text = [];
+    query.portalType = 0;
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(false);
+    query.portalType = 4;
+    query.portal = [];
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(false);
+  } finally {
+    call.mockRestore();
+    connect.mockRestore();
+  }
+});
+
 it("runs the external tag workflow through a real MCP HTTP transport without moving the source", async () => {
   const nodes = new Map<string, ArticleRem>([
     ["doc", { remId: "doc", title: "Publication Document", remType: "document" }],

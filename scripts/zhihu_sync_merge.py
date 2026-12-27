@@ -31,6 +31,7 @@ def reconcile(request,project,body):
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
     if any(n.get('nestedDocumentRef') for n in [*base['nodes'],*local['nodes']]):return conflict('sync_nested_document_remote_edit_requires_review')
     if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')
+    if base.get('omittedBacklinkPortalRemIds') or local.get('omittedBacklinkPortalRemIds'):return conflict('sync_derived_backlink_remote_edit_requires_review')
     try:remote_plan=project(base,remote)
     except ValueError as error:return conflict(str(error))
     if (base.get('omittedRedRemIds') or red) and any(not row['oldId'] or row['parentChanged'] for row in remote_plan['changes']):
