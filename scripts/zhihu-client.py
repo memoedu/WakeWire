@@ -446,6 +446,8 @@ def update_published(client, request, account_id):
         raise ValueError('revision_public_identity_changed')
     if actual['title']!=before['title'] or normalize(actual['content'])!=normalize(before['content']) or format_structure(actual['content'])!=format_structure(before['content']) or catalog_setting(actual)!=catalog_setting(before):
         raise ValueError('revision_public_changed')
+    if actual.get('copyright_permission') != before.get('copyright_permission'):
+        raise ValueError('revision_public_copyright_changed')
     # Preserve unsupported public settings by stopping instead of resetting them.
     if actual.get('title_image') or actual.get('comment_permission') not in (None,'all') or actual.get('creation_statement'):
         raise ValueError('revision_public_settings_require_review')

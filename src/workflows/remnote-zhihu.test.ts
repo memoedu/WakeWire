@@ -559,6 +559,23 @@ describe("RemNote to Zhihu publishing", () => {
       { id: "external", add: [], remove: ["doc"] },
     ]);
   });
+  it("recovers reposting permission before archiving without publishing a second copy", async () => {
+    const f = fixture();
+    let checks = 0;
+    f.publisher.ensurePublicationPermission = async (id, expected) => {
+      expect(id).toBe("101");
+      expect(expected.title).toBe(f.state.receipts[0]?.title);
+      expect(f.state.receipts[0]?.stage).toBe("published");
+      if (++checks === 1) throw new Error("permission update unavailable");
+    };
+    await expect(runArticles(f.options)).rejects.toThrow("permission update unavailable");
+    expect(f.posts()).toBe(1);
+    expect(f.state.receipts[0]?.stage).toBe("published");
+    await runArticles(f.options);
+    expect(checks).toBe(2);
+    expect(f.posts()).toBe(1);
+    expect(f.state.receipts[0]?.stage).toBe("archived");
+  });
   it("requires both the exact source tag and a publication marker", async () => {
     const f = taggedFixture();
     const root = f.nodes.get("external") as ArticleRem;
