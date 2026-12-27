@@ -222,6 +222,7 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
   const syncEntries = (state.syncFeedback?.articles ?? []).filter(
     (r) =>
       r.status === "blocked" ||
+      r.issues.length > 0 ||
       (r.status === "revision-approved" && (!slot || r.publicationSlot === slot)),
   );
   const syncBlocked = new Set(
@@ -259,7 +260,10 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
     title: `${r.status === "revision-approved" ? "修订：" : ""}${r.title}`,
     publicationSlot: r.publicationSlot,
     checkedAt: state.syncFeedback?.updatedAt,
-    status: r.status === "blocked" ? "blocked" : "approved",
+    status:
+      r.status === "blocked" || (r.issues.length > 0 && r.status !== "revision-approved")
+        ? "blocked"
+        : "approved",
     issues: r.issues.map((code) => syncIssue(code)),
     ...(r.editorUrl ? { editorUrl: r.editorUrl } : {}),
     ...(r.url ? { url: r.url } : {}),
@@ -267,7 +271,7 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
   }));
   const issues =
     articles.filter((r) => r.status === "blocked").length +
-    synchronization.filter((r) => r.status === "blocked").length +
+    synchronization.filter((r) => r.status === "blocked" || r.issues.length > 0).length +
     generalIssues.length;
   return {
     updatedAt: now.toISOString(),
@@ -280,6 +284,14 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
 }
 
 function syncIssue(code: string): string {
+  if (code === "sync_article_pin_forbidden")
+    return "知乎拒绝置顶操作（HTTP 403），保留置顶标签及其他已完成的同步。";
+  if (code === "sync_article_multiple_pin_tags")
+    return "有多篇已发布文章带置顶标签，需先明确个人主页的置顶目标。";
+  if (code === "sync_article_pin_unconfirmed" || code === "sync_article_pin_state_unknown")
+    return "知乎置顶状态未能确认，保留原标签待核对。";
+  if (code === "sync_article_property_conflict")
+    return "两端同时修改了转载权限或其他文章属性，需明确所需的设置。";
   if (code === "sync_derived_backlink_remote_edit_requires_review")
     return "原稿含派生回链搜索视图，知乎侧修改需要人工复核，以保留原笔记结构。";
   if (code.includes("reference"))

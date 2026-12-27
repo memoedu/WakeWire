@@ -104,6 +104,7 @@ const Config = z
     articlePropertyTags: z
       .object({
         pinned: ColumnId,
+        pinWritesEnabled: z.boolean().optional(),
         permission: z.object({ public: ColumnId, need_review: ColumnId, reserved: ColumnId }),
       })
       .refine((tags) => new Set([tags.pinned, ...Object.values(tags.permission)]).size === 4)
