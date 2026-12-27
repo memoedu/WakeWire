@@ -296,6 +296,11 @@ it("verifies the exact self-query and empty result wrappers before omitting a de
     await reader.connect("http://localhost/mcp", "kb");
     expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(true);
     expect(await reader.isDerivedBacklinkPortal("view", "another")).toBe(false);
+    wrapper.portal = [];
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(true);
+    wrapper.portal = ["one", "two"];
+    expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(false);
+    wrapper.portal = [];
     wrapper.text = ["authored content"] as never[];
     expect(await reader.isDerivedBacklinkPortal("view", "article")).toBe(false);
     wrapper.text = [];

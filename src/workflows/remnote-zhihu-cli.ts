@@ -532,7 +532,9 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
             item.text.length ||
             item.refs.length ||
             item.children.length ||
-            item.portal?.length !== 1,
+            // A search result wrapper may have no loaded target after RemNote starts.
+            !item.portal ||
+            item.portal.length > 1,
         )
       )
         return false;
