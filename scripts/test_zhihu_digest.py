@@ -83,6 +83,16 @@ class DigestTests(unittest.TestCase):
             self.invoke("publish-digest", new)
         self.client.create_pin.assert_not_called()
 
+    def test_scheduled_digest_updates_previous_private_review_in_place(self):
+        version = self.review()
+        self.article["title"] = "Updated historical article title"
+        result = run_digest(self.client, self.adapter, dict(self.args, mode="digest", day=None))
+        self.assertEqual(result["status"], "empty")
+        self.assertEqual(result["historical"][0]["status"], "review-updated")
+        self.assertNotEqual(version, json.loads(self.record.read_text(encoding="utf8"))["version"])
+        self.adapter.create_draft.assert_called_once()
+        self.client.create_pin.assert_not_called()
+
     def test_unknown_creation_and_publication_never_replayed(self):
         self.adapter.create_draft.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
@@ -112,6 +122,10 @@ class DigestTests(unittest.TestCase):
         pin["view_permission"] = "all"
         self.assertEqual(self.invoke("verify-digest")["url"], "https://www.zhihu.com/pin/91")
         self.assertEqual(self.invoke()["status"], "published")
+        self.article["title"] = "Changed after publication"
+        result = run_digest(self.client, self.adapter, dict(self.args, mode="digest", day=None))
+        self.assertEqual(result["historical"][0]["status"], "published_projection_changed")
+        self.assertEqual(result["historical"][0]["url"], "https://www.zhihu.com/pin/91")
         self.client.create_pin.assert_called_once()
 
     def test_unified_sync_keeps_body_unmodified(self):

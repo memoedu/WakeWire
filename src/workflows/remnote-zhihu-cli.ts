@@ -887,7 +887,19 @@ export class ZhihuPublisher implements ArticlePublisher {
     });
   }
   digest(home: string, mode: string, day?: string, version?: string) {
-    return this.call<{ status: string; editorUrl?: string; url?: string; day: string }>("digest", {
+    return this.call<{
+      status: string;
+      editorUrl?: string;
+      url?: string;
+      day: string;
+      historical?: Array<{
+        day: string;
+        status: string;
+        editorUrl?: string;
+        url?: string;
+        issue?: string;
+      }>;
+    }>("digest", {
       home,
       mode,
       day,
@@ -1254,7 +1266,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         atomicJson(path.join(home, "digest-last-run.json"), {
           ...result,
           summary,
-          issues: 0,
+          issues: result.historical?.filter((item) => item.issue).length ?? 0,
           finishedAt: new Date().toISOString(),
         });
       }

@@ -84,7 +84,7 @@ def verify_pin(client, record):
     record.update(stage="published", url="https://www.zhihu.com/pin/" + pin_id)
 
 
-def run_digest(client, adapter, request):
+def run_digest_day(client, adapter, request):
     mode, account = request["mode"], request["expectedAccountId"]
     require(mode in ("digest", "publish-digest", "verify-digest", "digest-check"), "mode")
     home = Path(request["home"])
@@ -162,3 +162,38 @@ def run_digest(client, adapter, request):
     verify_pin(client, record)
     atomic(file, record)
     return {"day": key, "status": "published", "url": record["url"]}
+
+
+def run_digest(client, adapter, request):
+    if request["mode"] != "digest" or request.get("day"):
+        return run_digest_day(client, adapter, request)
+    home = Path(request["home"])
+    now = datetime.now(SHANGHAI)
+    day = now.date() - timedelta(days=1) if now.hour == 0 else now.date()
+    receipts = json.loads((home / "state.json").read_text(encoding="utf8"))["receipts"]
+    history = []
+    for file in sorted((home / "digests").glob("????-??-??.json")):
+        try:
+            old_day = date.fromisoformat(file.stem)
+            if old_day >= day:
+                continue
+            old = json.loads(file.read_text(encoding="utf8"))
+            result = run_digest_day(client, adapter, dict(request, day=file.stem))
+            record = json.loads(file.read_text(encoding="utf8"))
+            if result["status"] == "published":
+                items = collect(client, receipts, old_day, request["expectedAccountId"])
+                desired = render(old_day, items)
+                # The configured client has creation and verification but no
+                # verified edit operation for an existing published pin.
+                if not matches(desired, record):
+                    result.update(status="published_projection_changed", issue="digest_pin_edit_unavailable")
+            elif result["status"] == "review" and record.get("version") != old.get("version"):
+                result["status"] = "review-updated"
+            history.append(result)
+        except Exception as error:
+            issue = str(error) if isinstance(error, ValueError) and re.fullmatch(r"digest_[a-z_]+", str(error)) else type(error).__name__
+            history.append(dict(day=file.stem, status="blocked", issue=issue))
+    atomic(home / "digest-history.json", {"checkedAt": datetime.now(SHANGHAI).isoformat(), "items": history})
+    result = run_digest_day(client, adapter, request)
+    result["historical"] = history
+    return result
