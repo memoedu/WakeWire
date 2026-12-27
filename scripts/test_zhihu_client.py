@@ -733,6 +733,12 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(client._get.call_count, 2)
         client._session.post.assert_not_called()
 
+    def test_author_editor_boundary_whitespace_is_normalized(self):
+        nodes=[{"text":"  Article title  ","depth":0,"richText":[{"text":"  Article title  "}]},{"text":"Body remains complete.","depth":1}]
+        self.assertEqual(adapter.prepare(nodes)["title"],"Article title")
+        nodes[0]["publicationDraft"]=True
+        self.assertEqual(adapter.prepare(nodes)["title"],"Article title (draft)")
+
     def test_title_and_body_limits_never_truncate_or_generate_content(self):
         for nodes in (
             [{"text": "Title\nother line", "depth": 0}, {"text": "Long enough body", "depth": 1}],

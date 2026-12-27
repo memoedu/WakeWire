@@ -524,9 +524,11 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
     title = "".join(parser.parts)
     if "richText" in nodes[0]:
         title = re.sub(r"^\s*%{1,2}(?!%)\s?", "", title, count=1)
+    # The author editor normalizes boundary whitespace in article titles.
+    title = title.strip()
     if nodes[0].get("publicationDraft"):
-        title = title.rstrip() + " (draft)" if title.strip() else ""
-    if not title.strip() or len(title) > 100:
+        title = title + " (draft)" if title else ""
+    if not title or len(title) > 100:
         raise ValueError("article_title_length")
     def tagged(node):
         return bool(ai_generated_tag_rem_id) and any(tag.get("tagRemId") == ai_generated_tag_rem_id for tag in node.get("tags", []))

@@ -1270,6 +1270,38 @@ describe("RemNote to Zhihu publishing", () => {
       ),
     ).toBe("Next（第10 篇 | day 2）");
   });
+  it("recovers the same creating draft when the editor only trims boundary title whitespace", async () => {
+    const f = fixture();
+    const source = await snapshotArticle(f.remnote, "one");
+    const prepared = await f.publisher.prepare(source.nodes);
+    f.state.drafts = [
+      { source, ...prepared, title: `${prepared.title} `, status: "creating", draftId: "777" },
+    ];
+    const cloud = {
+      ...prepared,
+      id: "777",
+      authorId: "account",
+      state: "draft",
+      editorUrl: "https://zhuanlan.zhihu.com/p/777/edit",
+    };
+    f.publisher.createDraft = async () => {
+      throw Error("must reuse existing draft");
+    };
+    f.publisher.readDraft = async () => ({ ...cloud });
+    f.publisher.writeDraft = async (_id, title) => ({ ...cloud, title });
+    const saved = await saveReviewDraft({ ...f.options, sourceRemId: "one" });
+    expect(saved.id).toBe("777");
+    expect(f.state.drafts[0]?.title).toBe(prepared.title);
+    expect(f.state.drafts[0]?.status).toBe("review");
+    const prior = f.state.drafts[0];
+    if (!prior) throw Error("missing draft");
+    prior.title += " ";
+    prior.status = "creating";
+    f.publisher.readDraft = async () => ({ ...cloud, text: "author edit" });
+    await expect(saveReviewDraft({ ...f.options, sourceRemId: "one" })).rejects.toThrow(
+      "author edits",
+    );
+  });
   it("stores a real draft for review without consuming a publication or moving its source", async () => {
     const f = fixture();
     const prepare = f.publisher.prepare;

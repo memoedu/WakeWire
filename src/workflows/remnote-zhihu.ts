@@ -305,12 +305,16 @@ export async function saveReviewDraft(options: {
       (expected.tableOfContents === undefined ||
         cloud.tableOfContents === expected.tableOfContents);
     if (
+      cloud.id !== draft.draftId ||
       cloud.authorId !== options.accountId ||
       cloud.state !== "draft" ||
       (!matches(draft) &&
         !(
           draft.status === "creating" &&
-          ((!cloud.title && !cloud.text) || (draft.cloudBefore && matches(draft.cloudBefore)))
+          ((!cloud.title && !cloud.text) ||
+            (draft.cloudBefore && matches(draft.cloudBefore)) ||
+            (draft.title !== draft.title.trim() &&
+              matches({ ...draft, title: draft.title.trim() })))
         ))
     )
       throw new Error("cloud draft changed; author edits were preserved");
