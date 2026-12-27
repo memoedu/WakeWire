@@ -694,6 +694,20 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "host_blocked"):
                     client._session.post("https://api.zhihu.com/images", json={})
 
+    def test_author_get_retries_a_transient_denial_once_without_replaying_writes(self):
+        denied = MagicMock(status_code=403)
+        allowed = MagicMock(status_code=200)
+        unauthorized = MagicMock(status_code=401)
+        with patch.object(Path, 'read_text', return_value=self.snapshot()), \
+             patch('requests.sessions.Session.request', side_effect=[denied, allowed, denied, unauthorized]) as send, \
+             patch.object(adapter.time, 'sleep') as pause:
+            with adapter.load_client('synthetic.json') as client:
+                self.assertIs(client._session.get('https://zhuanlan.zhihu.com/api/articles/123'),allowed)
+                self.assertIs(client._session.post('https://www.zhihu.com/api/v4/columns/col/items',json={}),denied)
+                self.assertIs(client._session.get('https://www.zhihu.com/api/v4/me'),unauthorized)
+            self.assertEqual(send.call_count,4)
+            pause.assert_called_once_with(2)
+
     def test_article_upload_acknowledges_object_storage_before_polling(self):
         client = MagicMock()
         client._session.post.return_value.status_code = 200

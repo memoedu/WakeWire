@@ -26,6 +26,7 @@ async function fixture(){
    if(action==='view')return {...clone(preparedByHtml.get(args.article.content)??publicCloud),id:args.article.id,state:args.article.state,authorId:'owner'};
    if(action==='reconcile')return clone(o.decision);
    if(action==='metadata')return {firstPublishedAt:'2026.01.02 12:00',seriesLabel:'第3 篇 | day 2'};
+   if(action==='legacy-footer-transition')return null;
    if(action==='assert-published'){if(args.before.content!==args.article.content)throw Error('sync_published_changed_during_planning');return {unchanged:true};}
    if(action==='verify')return {verified:true};
    throw Error(action);
@@ -154,6 +155,33 @@ describe('controlled article sync ownership and recovery',()=>{
   o.publisher.writeDraft=async()=>{o.calls.write++;throw Error('Zhihu client failed: HTTPError');};
   expect((await auditControlled(o)).issues).toBe(1);expect(o.calls.write).toBe(1);expect(o.sync.revisions['123'].stage).toBe('writing');
   await auditControlled(o);expect(o.calls.write).toBe(1);expect(o.state.syncFeedback.articles[0].issues).toEqual(['sync_unknown_revision_result']);
+ });
+ it('retires a verified missing historical non-document without republishing it',async()=>{
+  const o=await fixture();o.cfg.unified={articlesEnabled:true};o.state.receipts[0].legacyArchived=true;
+  o.nodes.get('root').remType='text';
+  const model=o.publisher.syncModel;
+  o.publisher.syncModel=async(action,args)=>{
+   if(action==='read-article')throw Error('Zhihu client failed: sync_article_not_found');
+   if(action==='confirm-article-absence')return {absent:true,detailStatus:404,inventoryCount:22};
+   return model(action,args);
+  };
+  expect(await auditControlled(o)).toMatchObject({checked:1,issues:0});
+  expect(o.state.syncFeedback.articles[0].status).toBe('retired');
+  expect(o.sync.retiredArticles['123']).toMatchObject({sourceRemId:'root',inventoryCount:22});
+  expect(o.calls.create).toBe(0);expect(o.calls.apply).toBe(0);
+  o.nodes.get('root').remType='document';
+  expect((await auditControlled(o)).issues).toBe(1);
+  expect(o.state.syncFeedback.articles[0].issues).toEqual(['sync_article_remote_missing_requires_review']);
+ });
+ it('allows a fresh approval attempt after a login denial before revision submission',async()=>{
+  const o=await fixture();await auditControlled(o);
+  const read=o.publisher.readDraft;
+  o.publisher.readDraft=async()=>{throw Error('Zhihu client failed: LoginError');};
+  expect((await publishControlled(o)).updated).toBe(0);
+  expect(o.sync.revisions['123']).toMatchObject({stage:'approved',issue:'sync_zhihu_login_required'});
+  expect(o.sync.revisions['123'].submittedSlot).toBeUndefined();expect(o.calls.update).toBe(0);
+  o.publisher.readDraft=read;
+  expect((await publishControlled(o)).updated).toBe(1);expect(o.calls.update).toBe(1);
  });
  it('classifies a failed RemNote hook without exposing an upstream response or credential',()=>{
   expect(hookFailureCode(Error('remnote_read_note: MCP request timed out'))).toBe('remnote_timeout');

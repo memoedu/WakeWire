@@ -172,7 +172,15 @@ def load_client(snapshot_path, article_images=False):
         if parsed.scheme != "https" or (parsed.hostname not in ("www.zhihu.com", "zhuanlan.zhihu.com") and not media):
             raise ValueError("zhihu_request_host_blocked")
         kwargs["allow_redirects"] = False
-        return original_request(method, url, **kwargs)
+        response = original_request(method, url, **kwargs)
+        # Author reads occasionally return a transient 403 even while the same
+        # Chrome account is valid. Retry once, with identical credentials and
+        # endpoint. A persistent denial or expired (401) session remains an error.
+        if method.upper() == "GET" and response.status_code in (403, 502, 503, 504):
+            response.close()
+            time.sleep(2)
+            return original_request(method, url, **kwargs)
+        return response
 
     client._session.request = scoped_request
     return client
