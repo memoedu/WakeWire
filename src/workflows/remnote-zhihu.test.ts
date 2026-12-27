@@ -172,6 +172,24 @@ function taggedFixture() {
 }
 
 describe("RemNote to Zhihu publishing", () => {
+  it("binds only native body tags and invalidates stale reviews without selecting another article", async () => {
+    const f = fixture();
+    const label = String.raw`\color{#24669b}{\text{题外话}}`;
+    f.remnote.writingPalette = new Map([["bound", label]]);
+    const child = f.nodes.get("child") as ArticleRem;
+    child.remType = "text";
+    child.tags = [{ tagRemId: "other", name: "题外话" }];
+    const before = await snapshotArticle(f.remnote, "one");
+    expect(before.nodes[1]?.writingLabel).toBeUndefined();
+    child.tags = [{ tagRemId: "bound", name: "renamed" }];
+    const after = await snapshotArticle(f.remnote, "one");
+    expect(after.nodes[1]?.writingLabel).toBe(label);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(after.nodes[1]?.text).toBe(before.nodes[1]?.text);
+    child.tags = [];
+    expect((await snapshotArticle(f.remnote, "one")).fingerprint).toBe(before.fingerprint);
+  });
+
   it("checks the configured knowledge base before accessing any source notes", async () => {
     const connect = vi.spyOn(RemNoteMcp.prototype, "connect").mockResolvedValue();
     const calls: string[] = [];

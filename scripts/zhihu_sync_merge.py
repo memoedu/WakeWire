@@ -5,6 +5,7 @@ from zhihu_article_format import normalize,format_structure,prepare as prepare_l
 def atom(node,root=False,ai_tag=None):
     nested=bool(node.get('nestedDocumentRef'))
     return {'text':node['text'],'runs':None if root or nested else node.get('richText'),
+            'writingLabel':node.get('writingLabel') if not root and not nested else None,
             'nested':nested,'refs':[] if nested else node.get('inlineRefs',[]),'ai':any(t['tagRemId']==ai_tag for t in node.get('tags',[])) if ai_tag and not nested else False}
 
 def reconcile(request,project,body):
@@ -31,6 +32,10 @@ def reconcile(request,project,body):
     if missing and (remote_changed or not request.get('allowSourceRemoval')):
         return conflict('sync_source_deletion_requires_review',missing)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
+    # A derived formula is presentation, never a RemNote math fragment. A
+    # concurrent editor change cannot be safely projected through this scope.
+    if any(n.get('writingLabel') for n in [*base['nodes'],*local['nodes']]):
+        return conflict('sync_writing_label_remote_edit_requires_review')
     if any(n.get('nestedDocumentRef') for n in [*base['nodes'],*local['nodes']]):return conflict('sync_nested_document_remote_edit_requires_review')
     if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')
     if base.get('omittedBacklinkPortalRemIds') or local.get('omittedBacklinkPortalRemIds'):return conflict('sync_derived_backlink_remote_edit_requires_review')
