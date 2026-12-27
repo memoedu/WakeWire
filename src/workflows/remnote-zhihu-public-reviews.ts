@@ -34,7 +34,12 @@ type DigestRecord = {
   approvedVersion?: string;
   pinId?: string;
 };
-type RefreshResult = { reviewed: number; approved: number; blocked: number };
+type RefreshResult = {
+  reviewed: number;
+  approved: number;
+  blocked: number;
+  synchronization?: { checked: number; pulled?: number | undefined; issues: number } | undefined;
+};
 type Refresh = {
   status: "queued" | "running" | "completed" | "failed";
   requestedAt: string;
