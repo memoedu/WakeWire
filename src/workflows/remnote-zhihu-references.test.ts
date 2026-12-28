@@ -30,6 +30,48 @@ const publicRead = async (id: string) => ({
   author: { id: "author" },
 });
 describe("Zhihu reference rendering", () => {
+  it("routes ordinary titles and native aliases together, without marking a blog fallback as published", async () => {
+    const publication = {
+      noteId: () => "child",
+      resolveTarget: vi.fn(async () => ({
+        kind: "blog" as const,
+        href: "https://example.org/blog/r-61#node-r-62",
+        title: "Work",
+      })),
+    };
+    const nodes = body("child", "%Work");
+    nodes[0]?.richText?.push(
+      { text: "the alias", remLinkTargetId: "child", italic: true },
+      { type: "link", url: "https://www.remnote.com/pricing", children: [{ text: "pricing" }] },
+    );
+    const before = structuredClone(nodes);
+    const result = await projectReferences(
+      nodes,
+      { receipts: [] },
+      "author",
+      publicRead,
+      publication,
+    );
+    expect(publication.resolveTarget).toHaveBeenCalledTimes(1);
+    const runs = result.nodes[0]?.richText ?? [];
+    expect(runs.filter((run) => run.referenceLink).map((run) => run.children)).toEqual([
+      [{ text: "「Work」", bold: true }],
+      [{ text: "「Work」", bold: true }],
+      [{ text: "the alias", italic: true }],
+    ]);
+    expect(runs.at(-1)?.url).toBe("https://www.remnote.com/pricing");
+    expect(runs.filter((run) => run.referenceStatus)).toHaveLength(2);
+    expect(nodes).toEqual(before);
+    const nested = await projectReferences(
+      [{ remId: "child", title: "Work", text: "Work", nestedDocumentRef: true, depth: 1 }],
+      { receipts: [] },
+      "author",
+      publicRead,
+      publication,
+    );
+    expect(nested.nestedLinksReady).toBe(false);
+    expect(nested.nodes[0]?.richText?.[1]?.url).toBe("https://example.org/blog/r-61#node-r-62");
+  });
   it("preserves native inline Rem-link aliases and exposes only verified public targets", async () => {
     const nodes: ArticleNode[] = [
       {

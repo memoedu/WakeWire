@@ -480,6 +480,7 @@ async function main(){
  reader.writingPalette=writingPalette(cfg);
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
+ if(action==='audit')publisher.referenceReader=reader;
  const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),

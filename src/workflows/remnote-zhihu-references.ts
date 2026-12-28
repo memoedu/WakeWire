@@ -4,6 +4,15 @@ import type { ArticleNode, ArticleState } from "./remnote-zhihu.js";
 type Run = Record<string, unknown>;
 type ReferenceStatus = "[此文未发布]" | "[此文待发布]";
 type Target = { label: string; status?: ReferenceStatus; url?: string };
+export interface Publication {
+  resolveTarget(
+    id: string,
+    title: string,
+    alias: boolean,
+    verified?: { url: string; title: string },
+  ): Promise<{ kind: "zhihu" | "blog" | "notice"; href: string; title: string }>;
+  noteId(url: string): string | undefined;
+}
 type PublicArticle = {
   id: string | number;
   title: string;
@@ -12,9 +21,10 @@ type PublicArticle = {
   is_visible?: boolean;
   content_need_truncated?: boolean;
 };
-const internal = /(?:remnote:\/\/|(?:https?:\/\/)?(?:[\w-]+\.)*remnote\.(?:io|com)\/)/iu;
+const internal =
+  /(?:remnote:\/\/|(?:https?:\/\/)?(?:[\w-]+\.)*remnote\.(?:io|com)\.?\/(?:a|rem|r|w)(?:\/|\b))/iu;
 const token =
-  /\[\[([^\]\n]+)\]\]|(?:\[([^\]\n]*)\]\()?((?:https?:\/\/(?:www\.)?remnote\.(?:com|io)\/|remnote:\/\/)(?:a|rem|r)\/[\w-]+)(?:\))?/gu;
+  /\[\[([^\]\n]+)\]\]|(?:\[([^\]\n]*)\]\()?((?:https?:\/\/(?:[\w-]+\.)*remnote\.(?:com|io)\/|remnote:\/\/)(?:a|rem|r)\/[\w-]+\/?(?:[?#][^\s)\]，。！？；、]*)?)(?:\))?/giu;
 
 function label(value: string) {
   const result = value
@@ -44,6 +54,7 @@ export async function projectReferences(
   state: ArticleState | undefined,
   accountId: string,
   read: (id: string) => Promise<PublicArticle>,
+  publication?: Publication,
 ): Promise<{ nodes: ArticleNode[]; referenceVersion?: string; nestedLinksReady?: boolean }> {
   if (!hasReferences(nodes)) return { nodes };
   if (!state) throw Error("reference_ledger_required");
@@ -53,10 +64,21 @@ export async function projectReferences(
   const nestedIds = new Set(
     nodes.filter((node) => node.nestedDocumentRef).map((node) => node.remId),
   );
-  async function target(id: string, raw: string): Promise<Target> {
+  async function target(id: string, raw: string, alias = false): Promise<Target> {
     if (!/^[\w-]+$/u.test(id)) throw Error("reference_unresolved");
     const cached = resolved.get(id);
-    if (cached) return cached;
+    if (cached) {
+      if (!alias && cached.status && raw && raw !== id && !internal.test(raw)) {
+        const name = label(raw);
+        if (name)
+          return {
+            ...cached,
+            label: `「${name}」`,
+            status: /^\s*[%％]/u.test(raw) ? "[此文待发布]" : cached.status,
+          };
+      }
+      return cached;
+    }
     const matches = receipts.filter((r) => r.source.remId === id);
     if (matches.length > 1) throw Error("reference_ambiguous");
     const receipt = matches[0];
@@ -66,7 +88,7 @@ export async function projectReferences(
         drafts?.some((d) => d.source.remId === id && d.status !== "published") ||
         /^\s*[%％]/u.test(raw),
     );
-    const name = raw === id || internal.test(raw) ? "" : label(raw);
+    const name = alias || raw === id || internal.test(raw) ? "" : label(raw);
     let value: Target = {
       label: name ? `「${name}」` : "",
       status: pending ? "[此文待发布]" : "[此文未发布]",
@@ -91,6 +113,18 @@ export async function projectReferences(
         if (!title) throw Error("reference_unresolved");
         value = { label: `「${title}」`, url: receipt.url };
       } else value = { ...value, status: "[此文未发布]" };
+    }
+    if (publication) {
+      const link = await publication.resolveTarget(
+        id,
+        name,
+        alias,
+        value.url ? { url: value.url, title: value.label.slice(1, -1) } : undefined,
+      );
+      if (link.kind === "zhihu" && link.href !== value.url)
+        throw Error("reference_invalid_receipt");
+      if (!value.label && link.title) value.label = `「${label(link.title)}」`;
+      value.url = link.href;
     }
     resolved.set(id, value);
     return value;
@@ -117,7 +151,14 @@ export async function projectReferences(
       if (value.label) {
         const text = { ...style, text: value.label };
         runs.push(
-          value.url && node.depth > 0 ? { type: "link", url: value.url, children: [text] } : text,
+          value.url && node.depth > 0
+            ? {
+                type: "link",
+                url: value.url,
+                children: [text],
+                ...(publication ? { referenceLink: true } : {}),
+              }
+            : text,
         );
       }
       if (value.status) {
@@ -170,16 +211,25 @@ export async function projectReferences(
           /\[\[|\]\]/u.test(display.text)
         )
           throw Error("reference_unresolved");
-        // Preserve the authored alias. Only an independently verified published
-        // article can supply a public hyperlink for this otherwise private Rem.
+        // Preserve the authored alias. Title references and aliases share one destination.
         if (!inlineLinks.has(id)) {
-          const value = receipts.some((receipt) => receipt.source.remId === id)
-            ? await target(id, display.text)
-            : undefined;
+          const value =
+            publication || receipts.some((receipt) => receipt.source.remId === id)
+              ? await target(id, display.text, true)
+              : undefined;
           inlineLinks.set(id, value?.url ?? null);
         }
         const url = inlineLinks.get(id);
-        append(url && node.depth > 0 ? { type: "link", url, children: [display] } : display);
+        append(
+          url && node.depth > 0
+            ? {
+                type: "link",
+                url,
+                children: [display],
+                ...(publication ? { referenceLink: true } : {}),
+              }
+            : display,
+        );
         used.add(id);
         projectedInlineLink = true;
       } else if (run.type === "link" && typeof run.url === "string" && internal.test(run.url)) {
@@ -189,11 +239,12 @@ export async function projectReferences(
           (url.protocol !== "remnote:" && !/(^|\.)remnote\.(com|io)$/iu.test(url.hostname))
         )
           throw Error("reference_unresolved");
-        const id =
-          /\/(?:a|rem|r)\/([\w-]+)\/?$/u.exec(url.pathname)?.[1] ??
-          (url.protocol === "remnote:" && ["a", "rem"].includes(url.hostname)
-            ? /^\/([\w-]+)$/u.exec(url.pathname)?.[1]
-            : undefined);
+        const id = publication
+          ? publication.noteId(run.url)
+          : (/\/(?:a|rem|r)\/([\w-]+)\/?$/u.exec(url.pathname)?.[1] ??
+            (url.protocol === "remnote:" && ["a", "rem"].includes(url.hostname)
+              ? /^\/([\w-]+)$/u.exec(url.pathname)?.[1]
+              : undefined));
         if (!id) throw Error("reference_unresolved");
         const raw = Array.isArray(run.children)
           ? run.children.map((c) => c.text ?? "").join("")
@@ -203,7 +254,9 @@ export async function projectReferences(
         let from = 0;
         for (const match of run.text.matchAll(token)) {
           if (match[3]) {
-            const id = match[3].split("/").at(-1);
+            const id = publication
+              ? publication.noteId(match[3])
+              : match[3].split(/[?#]/u)[0]?.replace(/\/$/u, "").split("/").at(-1);
             if (!id) throw Error("reference_unresolved");
             if (match.index > from) append({ ...run, text: run.text.slice(from, match.index) });
             await render(id, match[2] ?? "", run);
@@ -245,7 +298,11 @@ export async function projectReferences(
     nodes: projected,
     referenceVersion,
     ...(nestedIds.size
-      ? { nestedLinksReady: [...nestedIds].every((id) => Boolean(resolved.get(id)?.url)) }
+      ? {
+          nestedLinksReady: [...nestedIds].every(
+            (id) => Boolean(resolved.get(id)?.url) && !resolved.get(id)?.status,
+          ),
+        }
       : {}),
   };
 }

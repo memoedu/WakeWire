@@ -53,8 +53,9 @@ def validate_links(html):
     parser.feed(canonical_cards(html))
     for href in parser.links:
         parsed = urlparse(href)
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname or
-                re.search(r"(^|\.)remnote\.(com|io)$", parsed.hostname.rstrip("."))):
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or
+                (re.search(r"(^|\.)remnote\.(com|io)$", parsed.hostname.rstrip(".")) and
+                 re.match(r"^/(a|rem|r|w)(/|$)", parsed.path, re.I))):
             raise ValueError("article_link_unsupported")
 
 
