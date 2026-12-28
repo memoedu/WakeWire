@@ -62,6 +62,7 @@ type RefreshResult = {
 };
 type Refresh = {
   status: "queued" | "running" | "completed" | "failed";
+  resumed?: true;
   requestedAt: string;
   finishedAt?: string;
   result?: RefreshResult;
@@ -422,14 +423,46 @@ export function publicReviews(options: Options) {
   }
 
   async function tick() {
-    const refresh = readRefresh();
+    let refresh = readRefresh();
     if (refresh?.status === "running") {
-      // Acquiring the shared lock after an interrupted audit allows recovery to be reported.
-      options.save(refreshFile, {
-        ...refresh,
-        status: "failed",
-        finishedAt: new Date().toISOString(),
-      });
+      // We own the lock, but a previous Bridge's child may still be finishing.
+      // Resume only a checkpointed audit, never a pending write or publication.
+      const checkpoint = readOptional<{
+        auditCursor?: string;
+        auditWorkerPid?: number;
+        operations?: Record<string, unknown>;
+      }>(path.join(options.home, "sync-state.json"));
+      const pid = checkpoint?.auditWorkerPid;
+      let stopped = false;
+      if (pid && Number.isSafeInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          return;
+        } catch (error) {
+          stopped = (error as NodeJS.ErrnoException).code === "ESRCH";
+        }
+      }
+      const current = snapshot();
+      if (
+        !stopped ||
+        refresh.resumed ||
+        !checkpoint?.auditCursor ||
+        Object.keys(checkpoint.operations ?? {}).length ||
+        Object.values(current.revisions).some((r) =>
+          ["creating", "writing", "submitting", "published"].includes(r.stage),
+        ) ||
+        current.jobs.some((j) => ["approved", "submitting", "uncertain"].includes(j.status)) ||
+        current.state.receipts.some((r) => ["submitting", "published"].includes(r.stage)) ||
+        current.state.drafts?.some((d) => d.status === "creating")
+      ) {
+        options.save(refreshFile, {
+          ...refresh,
+          status: "failed",
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      refresh = { ...refresh, status: "queued", resumed: true };
     }
     if (refresh?.status === "queued") {
       if (!options.articles) {

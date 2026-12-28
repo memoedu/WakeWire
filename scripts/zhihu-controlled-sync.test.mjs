@@ -76,11 +76,13 @@ describe('controlled article sync ownership and recovery',()=>{
   o.decision={direction:'none'};
   o.progress=()=>{
    expect(o.sync.auditCursor).toBe('123');
+   expect(o.sync.auditWorkerPid).toBe(process.pid);
    expect(o.state.syncFeedback.phase).toBe('sync-progress');
    expect(o.state.syncFeedback.articles[0].version).toBe(o.sync.revisions['123'].version);
   };
   expect((await auditControlled(o)).issues).toBe(0);
   expect(o.sync.auditCursor).toBeUndefined();
+  expect(o.sync.auditWorkerPid).toBeUndefined();
   expect(o.state.syncFeedback.phase).toBe('sync');
   expect(o.calls.create).toBe(1);
   expect(o.sync.revisions['123'].source.draftCompletedOn).toBe('2025.11.21 16:42');

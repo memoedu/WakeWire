@@ -327,6 +327,41 @@ it("queues a draft-only refresh, replaces the version, and rejects old approval"
   expect(f.refresh).toHaveBeenCalledTimes(1);
 });
 
+it("resumes an interrupted audit once only after the worker is gone and all writes are settled", async () => {
+  const f = fixture();
+  const request = { status: "running", requestedAt: "2026-12-27T12:01:02Z" };
+  const file = path.join(f.home, "public-review-refresh.json");
+  const checkpoint = path.join(f.home, "sync-state.json");
+  f.write(file, request);
+  f.write(checkpoint, { auditCursor: "42", auditWorkerPid: process.pid });
+  await f.queue.tick();
+  expect(f.queue.list().refresh?.status).toBe("running");
+  expect(f.refresh).not.toHaveBeenCalled();
+  for (const [resumed, operations, succeeds] of [
+    [true, {}, false],
+    [false, { a: { stage: "draft-writing" } }, false],
+    [false, {}, true],
+  ] as const) {
+    f.write(file, { ...request, resumed });
+    f.write(checkpoint, { auditCursor: "42", auditWorkerPid: 1234, operations });
+    const probe = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      throw Object.assign(Error("stopped"), { code: "ESRCH" });
+    });
+    try {
+      await f.queue.tick();
+      expect(probe).toHaveBeenCalledWith(1234, 0);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(f.queue.list().refresh).toMatchObject({
+      requestedAt: request.requestedAt,
+      status: succeeds ? "completed" : "failed",
+    });
+  }
+  expect(f.refresh).toHaveBeenCalledTimes(1);
+  expect(f.execute).not.toHaveBeenCalled();
+});
+
 it("keeps failed refreshes out of approval until a new refresh succeeds", async () => {
   const f = fixture();
   const old = f.version();
