@@ -1406,7 +1406,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       else if (sourceRemId === "approve-many")
         console.log(JSON.stringify(review.approveMany(JSON.parse(fs.readFileSync(0, "utf8")))));
       else if (sourceRemId === "refresh") console.log(JSON.stringify(review.requestRefresh()));
-      else await review.tick();
+      else await review.processApproved();
     } finally {
       release();
     }

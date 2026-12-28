@@ -76,6 +76,63 @@ function fixture(digestAutoPublishFrom?: string) {
   return { home, queue, execute, refresh, version, write, draft, state, receipt };
 }
 
+it("shows a safe publication blocker, permits a reviewed retry and hides the superseded failure", async () => {
+  const f = fixture();
+  const first = f.version();
+  f.queue.approve(first);
+  f.execute.mockRejectedValueOnce(new Error("invalid_format: ai-todo private_payload"));
+  await expect(f.queue.processApproved()).rejects.toThrow("invalid_format");
+  const blocked = f.queue.list();
+  expect(blocked.history[0]).toMatchObject({
+    status: "blocked",
+    reason: "标签配置与发布器不兼容，未提交",
+  });
+  expect(blocked.history[0]?.series).toContain("标签配置");
+  expect(JSON.stringify(blocked)).not.toContain("private_payload");
+  expect(
+    fs.readFileSync(path.join(f.home, "public-reviews", `${first}.json`), "utf8"),
+  ).not.toContain("private_payload");
+  f.draft.html = "<p>Reviewed again</p>";
+  f.execute.mockImplementationOnce(async () => {
+    f.state.receipts.push(f.receipt("verified"));
+  });
+  expect(f.queue.approve(f.version())?.history).toHaveLength(1);
+  await f.queue.processApproved();
+  expect(f.queue.list().history[0]?.status).toBe("public");
+  expect(f.execute).toHaveBeenCalledTimes(2);
+});
+
+it("only advances a batch after a confirmed publication and never replays an uncertain attempt", async () => {
+  const f = fixture();
+  const review = f.state.reviews?.[0];
+  if (!review) throw Error("missing fixture review");
+  for (const id of ["12", "13"]) {
+    const source = {
+      ...f.draft.source,
+      remId: `source${id}`,
+      nodes: f.draft.source.nodes.map((n) => ({ ...n, remId: `source${id}` })),
+    };
+    f.state.drafts?.push({ ...f.draft, source, draftId: id });
+    f.state.reviews?.push({ ...review, sourceRemId: source.remId, draftId: id });
+  }
+  expect(f.queue.approveMany(f.queue.list().batches.map((b) => b.revision))?.history).toHaveLength(
+    3,
+  );
+  f.execute.mockImplementationOnce(async () => {
+    f.state.receipts.push(f.receipt("verified"));
+  });
+  await f.queue.processApproved();
+  expect(f.execute).toHaveBeenCalledTimes(2);
+  expect(
+    f.queue
+      .list()
+      .history.map((r) => r.status)
+      .sort(),
+  ).toEqual(["approved", "public", "uncertain"]);
+  await f.queue.processApproved();
+  expect(f.execute.mock.calls.map((c) => c[1])).toEqual(["source", "source12", "source13"]);
+});
+
 it("lists only the eligible version, records one approval and reads back the original article id", async () => {
   const f = fixture();
   expect(f.queue.list().batches).toHaveLength(1);
