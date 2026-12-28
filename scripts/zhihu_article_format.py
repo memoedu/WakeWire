@@ -511,6 +511,35 @@ def format_structure(html):
     return json.dumps({"version": 2, "blocks": parser.events, "styles": parser.styles}, ensure_ascii=False)
 
 
+def pending_writing_body(text, runs):
+    if not re.match(r'^\s*[%％](?![%％#])\s*[^\s%％#]', text):
+        raise ValueError('invalid_pending_writing_command')
+    text = re.sub(r'^\s*[%％]\s*', '', text, count=1)
+    if runs is None:
+        return text, None
+    leading = ''
+    for run in runs:
+        if 'text' not in run:
+            break
+        leading += run['text']
+    marker = re.match(r'^\s*[%％]\s*', leading)
+    if not marker:
+        raise ValueError('pending_writing_native_marker_missing')
+    remaining = len(marker[0])
+    projected = []
+    for run in runs:
+        if remaining:
+            if 'text' not in run:
+                raise ValueError('pending_writing_native_marker_mismatch')
+            count = min(remaining, len(run['text']))
+            remaining -= count
+            if count < len(run['text']):
+                projected.append(dict(run, text=run['text'][count:]))
+        else:
+            projected.append(run)
+    return text, projected
+
+
 def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagrams=None):
     """Blank Rems are paragraph separators; real Rems are list items; LF stays LF."""
     md = MarkdownIt("commonmark", {"html": False, "breaks": True})
@@ -543,11 +572,16 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
         ai = tagged(node)
         current = {"text": node["text"], "children": [], "ai": ai or stack[-1]["ai"], "ai_start": ai and not stack[-1]["ai"], "native": node.get("richText"), "refs": node.get("inlineRefs", []), "diagram": (diagrams or {}).get(node.get("remId")), "hierarchy_link": bool(node.get("nestedDocumentRef"))}
         label = node.get("writingLabel")
+        pending = node.get('writingTodo') is True
+        if pending:
+            if not label or node.get('remType') != 'text' or current['hierarchy_link']:
+                raise ValueError('invalid_pending_writing_label')
+            current['text'], current['native'] = pending_writing_body(current['text'], current['native'])
         if label:
-            if (node.get("remType") != "text" or current["hierarchy_link"] or ai or
-                    not re.fullmatch(r"\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff]{1,20}\}\}", label)):
+            if (node.get("remType") != "text" or current["hierarchy_link"] or (ai and not pending) or
+                    not re.fullmatch(r"\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff ]{1,20}\}\}", label)):
                 raise ValueError("invalid_writing_label")
-            if not any(parent.get("writing_label") == label for parent in stack):
+            if pending or not any(parent.get("writing_label") == label for parent in stack):
                 current["writing_label"] = label
         stack[-1]["children"].append(current)
         stack.append(current)

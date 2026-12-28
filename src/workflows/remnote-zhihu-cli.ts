@@ -191,6 +191,7 @@ type Config = z.infer<typeof Config>;
 
 // Freeze the same local palette for scanning, review and projection in one run.
 const palettes = new WeakMap<Config, Map<string, string>>();
+const pendingFormulas = new WeakMap<Config, string>();
 export function writingPalette(config: Config) {
   if (!config.writingTags) return undefined;
   const cached = palettes.get(config);
@@ -199,7 +200,11 @@ export function writingPalette(config: Config) {
   const formulas = z
     .record(
       z.string(),
-      z.string().regex(/^\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff]{1,20}\}\}$/u),
+      z
+        .string()
+        .regex(
+          /^\\color\{#[a-fA-F0-9]{6}\}\{\\text\{[A-Za-z\u4e00-\u9fff]+(?: [A-Za-z\u4e00-\u9fff]+)*\}\}$/u,
+        ),
     )
     .parse(
       JSON.parse(
@@ -211,6 +216,7 @@ export function writingPalette(config: Config) {
       ),
     );
   const palette = new Map<string, string>();
+  if (formulas["ai-todo"]) pendingFormulas.set(config, formulas["ai-todo"]);
   for (const [key, id] of Object.entries(ids)) {
     if (
       key === "ai-generated" ||
@@ -259,6 +265,7 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
     }, id);
   }
   writingPalette?: ReadonlyMap<string, string> | undefined;
+  pendingWritingLabels?: ArticleReader["pendingWritingLabels"];
   automaticDraftTime?: DraftTimeConfig | undefined;
   sharedPublishedTagRemId?: string | undefined;
   secondary?: ArticleBinding;
@@ -754,6 +761,7 @@ export class ZhihuPublisher implements ArticlePublisher {
         automaticDraftTime: this.config.automaticDraftTime,
         aiGeneratedTagRemId: this.config.aiGeneratedTagRemId,
         writingPalette: Array.from(writingPalette(this.config) ?? []),
+        pendingWritingLabel: pendingFormulas.get(this.config),
         mentionBindings: this.config.mentionBindings,
         seriesStartDate: this.config.seriesStartDate,
         diagrams: this.config.diagrams && {
@@ -1479,6 +1487,26 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       : () => {};
   const remnote = new ArticleRemNoteMcp();
   remnote.writingPalette = writingPalette(config);
+  const pendingWritingLabel = pendingFormulas.get(config);
+  if (config.publishing && pendingWritingLabel) {
+    const engine = await import(pathToFileURL(config.publishing.module).href);
+    remnote.pendingWritingLabels = async (nodes) => {
+      const root = nodes[0];
+      if (!root) throw Error("missing writing command source root");
+      const children = new Map<string, string[]>();
+      for (const node of nodes.slice(1)) {
+        if (!node.parentRemId) throw Error("missing writing command parent");
+        const siblings = children.get(node.parentRemId) ?? [];
+        siblings.push(node.remId);
+        children.set(node.parentRemId, siblings);
+      }
+      const ids: string[] = await engine.pendingWritingCommands({
+        rootIds: [root.remId],
+        notes: nodes.map((node) => ({ ...node, children: children.get(node.remId) ?? [] })),
+      });
+      return { ids, label: pendingWritingLabel };
+    };
+  }
   remnote.automaticDraftTime = config.automaticDraftTime;
   if (config.unified) {
     remnote.secondary = config.unified.secondary;

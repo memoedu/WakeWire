@@ -6,6 +6,7 @@ def atom(node,root=False,ai_tag=None):
     nested=bool(node.get('nestedDocumentRef'))
     return {'text':node['text'],'runs':None if root or nested else node.get('richText'),
             'writingLabel':node.get('writingLabel') if not root and not nested else None,
+            'writingTodo':bool(node.get('writingTodo')) if not root and not nested else False,
             'nested':nested,'refs':[] if nested else node.get('inlineRefs',[]),'ai':any(t['tagRemId']==ai_tag for t in node.get('tags',[])) if ai_tag and not nested else False}
 
 def legacy_rich_baseline(source, html):
@@ -63,7 +64,7 @@ def reconcile(request,project,body):
             if (local['nodes'][0]['text']==remote['title'] and normalize(rendered)==normalize(html)
                     and format_structure(rendered)==format_structure(html)):
                 return {'direction':'converged','changedNodeIds':sorted(changed)}
-            plain={**local,'nodes':[{k:v for k,v in node.items() if k!='writingLabel'} for node in local['nodes']]}
+            plain={**local,'nodes':[{k:v for k,v in node.items() if k not in ('writingLabel','writingTodo')} for node in local['nodes']]}
             match=project(plain,remote)
             _, gaps=rows_from_html(prepare_layout(plain['nodes'],ai_generated_tag_rem_id=plain.get('aiGeneratedTagRemId'))['html'])
             if not match['changes'] and match['remoteGaps']==gaps:
