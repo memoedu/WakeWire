@@ -3,7 +3,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
-import {ArticleRemNoteMcp,writingPalette} from '../dist/workflows/remnote-zhihu-cli.js';
+import {ArticleRemNoteMcp,configureWritingReader} from '../dist/workflows/remnote-zhihu-cli.js';
 import {snapshotArticle} from '../dist/workflows/remnote-zhihu.js';
 export async function applySyncPlan(configFile,bundle,parentLock,emit=console.log){
 assert(configFile&&bundle&&path.isAbsolute(configFile)&&path.isAbsolute(bundle),'Absolute config and bundle paths are required');
@@ -26,7 +26,7 @@ function assertRuns(runs){
 for(const p of plans){assert.equal(p.deletedIds,0);for(const row of p.changes)if(!row.oldId||row.contentChanged)assertRuns(row.runs);}
 class SyncReader extends ArticleRemNoteMcp{invoke(name,args){return this.call(name,args);}}
 const m=new SyncReader();
-m.writingPalette=writingPalette(config);
+await configureWritingReader(m,config);
 const lock=path.join(path.dirname(configFile),'run.lock');
 if(parentLock){assert(Number.isSafeInteger(parentLock)&&parentLock>0);assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).pid,parentLock);process.kill(parentLock,0);}
 else{const fd=fs.openSync(lock,'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'zhihu-pull-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);}

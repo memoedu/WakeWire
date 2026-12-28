@@ -226,6 +226,7 @@ export function writingPalette(config: Config) {
       ),
     );
   const palette = new Map<string, string>();
+  if (config.publishing && !formulas["ai-todo"]) throw Error("missing AI writing todo formula");
   if (formulas["ai-todo"]) pendingFormulas.set(config, formulas["ai-todo"]);
   for (const [key, id] of Object.entries(ids)) {
     if (
@@ -240,6 +241,30 @@ export function writingPalette(config: Config) {
   }
   palettes.set(config, palette);
   return palette;
+}
+
+/** Install the same writing projection on every workflow reader, including the controlled sync child. */
+export async function configureWritingReader(reader: ArticleReader, config: Config) {
+  reader.writingPalette = writingPalette(config);
+  const label = pendingFormulas.get(config);
+  if (!config.publishing || !label) return;
+  const engine = await import(pathToFileURL(config.publishing.module).href);
+  reader.pendingWritingLabels = async (nodes) => {
+    const root = nodes[0];
+    if (!root) throw Error("missing writing command source root");
+    const children = new Map<string, string[]>();
+    for (const node of nodes.slice(1)) {
+      if (!node.parentRemId) throw Error("missing writing command parent");
+      const siblings = children.get(node.parentRemId) ?? [];
+      siblings.push(node.remId);
+      children.set(node.parentRemId, siblings);
+    }
+    const ids: string[] = await engine.pendingWritingCommands({
+      rootIds: [root.remId],
+      notes: nodes.map((node) => ({ ...node, children: children.get(node.remId) ?? [] })),
+    });
+    return { ids, label };
+  };
 }
 
 const ArticleRemSchema = z.object({
@@ -1144,6 +1169,7 @@ async function controlledHook(
   configFile: string,
   state: ArticleState,
   slot?: string,
+  selection?: string,
 ): Promise<{
   updated?: number;
   checked?: number;
@@ -1161,7 +1187,7 @@ async function controlledHook(
       );
       const child = spawn(
         process.execPath,
-        [script, action, configFile, String(process.pid), ...(slot ? [slot] : [])],
+        [script, action, configFile, String(process.pid), ...(slot ? [slot] : []), ...(selection ? [selection] : [])],
         { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
       );
       child.stdout.setEncoding("utf8");
@@ -1347,6 +1373,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         "run",
         "tick",
         "audit",
+        "audit-projections",
         "publish-now",
         "publish-revision",
         "public-reviews",
@@ -1359,7 +1386,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
     !path.isAbsolute(configFile)
   )
     throw new Error(
-      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|publish-now|publish-revision|public-reviews|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
+      "usage: remnote-zhihu-cli.js digest|digest-check|publish-digest|verify-digest|check|scan|preview|run|tick|audit|audit-projections|publish-now|publish-revision|public-reviews|adopt|draft|approve-draft|init-writing <absolute-config.json> [sourceRemId articleId]",
     );
   const config = Config.parse(JSON.parse(fs.readFileSync(configFile, "utf8")));
   for (const target of [config.python, config.cookieSnapshot])
@@ -1466,6 +1493,19 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
   )
     throw new Error("article queue paused");
 
+  if (action === "audit-projections") {
+    if (!config.controlledSync || !sourceRemId || !/^[1-9]\d*(?:,[1-9]\d*)*$/u.test(sourceRemId))
+      throw Error("exact published article IDs required");
+    const release = lock(path.join(home, "run.lock"));
+    try {
+      const state = readState(path.join(home, "state.json"));
+      console.log(JSON.stringify(await controlledHook(action, configFile, state, nextPublicationSlot(new Date()), sourceRemId)));
+    } finally {
+      release();
+    }
+    return;
+  }
+
   if (action === "publish-revision") {
     if (
       !config.unified ||
@@ -1508,27 +1548,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       ? lock(path.join(home, "run.lock"))
       : () => {};
   const remnote = new ArticleRemNoteMcp();
-  remnote.writingPalette = writingPalette(config);
-  const pendingWritingLabel = pendingFormulas.get(config);
-  if (config.publishing && pendingWritingLabel) {
-    const engine = await import(pathToFileURL(config.publishing.module).href);
-    remnote.pendingWritingLabels = async (nodes) => {
-      const root = nodes[0];
-      if (!root) throw Error("missing writing command source root");
-      const children = new Map<string, string[]>();
-      for (const node of nodes.slice(1)) {
-        if (!node.parentRemId) throw Error("missing writing command parent");
-        const siblings = children.get(node.parentRemId) ?? [];
-        siblings.push(node.remId);
-        children.set(node.parentRemId, siblings);
-      }
-      const ids: string[] = await engine.pendingWritingCommands({
-        rootIds: [root.remId],
-        notes: nodes.map((node) => ({ ...node, children: children.get(node.remId) ?? [] })),
-      });
-      return { ids, label: pendingWritingLabel };
-    };
-  }
+  await configureWritingReader(remnote, config);
   remnote.automaticDraftTime = config.automaticDraftTime;
   if (config.unified) {
     remnote.secondary = config.unified.secondary;

@@ -44,6 +44,22 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ it('refreshes only selected published projections from the verified frozen body',async()=>{
+  const o=await fixture();
+  const source=o.state.receipts[0].source;
+  const label=String.raw`\color{#7040a0}{\text{AI 待办}}`;
+  source.nodes[1].remType='text';
+  o.reader.pendingWritingLabels=async()=>({ids:['body'],label});
+  const prepare=o.publisher.prepare;
+  o.publisher.prepare=(nodes,...args)=>prepare(nodes.map(n=>n.writingTodo?{...n,text:n.writingLabel+' '+n.text}:n),...args);
+  o.projectionOnly=new Set(['123']);
+  const result=await auditControlled(o);
+  expect(result).toMatchObject({checked:1,revisions:1,pulled:0,issues:0});
+  expect(o.sync.revisions['123'].prepared.html).toContain(label);
+  expect(o.sync.revisions['123'].source.nodes[1].text).toBe('Original independently checked body.');
+  expect(o.state.receipts[0].source.nodes[1].writingTodo).toBeUndefined();
+  expect(o.calls).toMatchObject({create:1,write:1,apply:0,update:0});
+ });
  it('refreshes a known preview for a writing label without publishing or writing source notes',async()=>{
   const o=await fixture();
   expect((await auditControlled(o)).issues).toBe(0);

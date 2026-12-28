@@ -34,7 +34,7 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion),...(r.projectionPolicyVersion?[r.projectionPolicyVersion]:[]),...(r.legacyFooter?['legacy-footer']:[])])).digest('hex');
 }
 export async function auditControlled(o){
- const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker,refreshFrozenWritingLabels}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  const projectionPolicyVersion=publisher.projectionPolicyVersion?.();
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
@@ -42,19 +42,19 @@ export async function auditControlled(o){
  let pulled=0;
  const readOnly=read=>retrySyncRead(read,o.readPause);
  const report=(id,title,status,issue,draftId)=>reports.push({articleId:id,sourceRemId:entries.find(e=>e.id===id)?.source.remId,title,status,issues:[...(issue?[issue]:[]),...(propertyIssues.get(id)??[])],publicationSlot:slot,...(draftId?{editorUrl:`https://zhuanlan.zhihu.com/p/${draftId}/edit`}:{}),url:`https://zhuanlan.zhihu.com/p/${id}`});
- const scan=await readOnly(()=>scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId,state));
+ const scan=o.projectionOnly?{sources:[],promotions:[]}:await readOnly(()=>scanArticles(reader,cfg.documentRemId,cfg.publishedTagRemId,cfg.aiGeneratedTagRemId,state));
  const plannedSources=new Map(scan.sources.map(s=>[s.remId,s]));
  const eligible=new Set(plannedSources.keys());
  const promotions=new Map(scan.promotions.map(s=>[s.remId,s]));
  const completed=new Set(state.receipts.map(r=>r.source.remId));
  const entries=[...state.receipts.filter(r=>(!r.legacyArchived||cfg.unified)&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
   ...(state.drafts??[]).filter(d=>d.draftId&&d.status!=='published'&&!completed.has(d.source.remId)&&d.reviewMode==='automatic'&&eligible.has(d.source.remId)).map(d=>({id:d.draftId,source:d.source,published:false,draft:d}))]
-  .filter(item=>!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)));
+  .filter(item=>(!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)))&&(!o.projectionOnly||(item.published&&o.projectionOnly.has(item.id))));
  const interrupted=entries.findIndex(item=>item.id===sync.auditCursor);
  if(interrupted>=0)entries.push(...entries.splice(0,interrupted+1));
  const entryIds=new Set(entries.map(item=>item.id));
- const partialReports=new Map((state.syncFeedback?.articles??[]).filter(row=>entryIds.has(row.articleId)).map(row=>[row.articleId,row]));
- if(cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
+ const partialReports=new Map((state.syncFeedback?.articles??[]).filter(row=>o.projectionOnly||entryIds.has(row.articleId)).map(row=>[row.articleId,row]));
+ if(!o.projectionOnly&&cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
   try{
    const tagged=await readOnly(()=>reader.tagged(cfg.articlePropertyTags.pinned));
    o.multiplePinTags=Boolean(tagged.truncated||tagged.hasMore||tagged.results.filter(row=>completed.has(row.remId)).length>1);
@@ -80,7 +80,7 @@ export async function auditControlled(o){
    let promotion=waitingForFinal&&item.receipt.stage==='archived'?promotions.get(item.source.remId):undefined;
    // External public drafts now remain in place with their verified published tag.
    // Their trigger tag has been removed, so find promotion by the original receipt.
-   if(waitingForFinal&&item.receipt.stage==='archived'&&!promotion&&item.source.tagTrigger){
+   if(!o.projectionOnly&&waitingForFinal&&item.receipt.stage==='archived'&&!promotion&&item.source.tagTrigger){
     const trigger=item.source.tagTrigger;
     const candidate=await readOnly(()=>snapshotArticle(reader,item.source.remId,true,cfg.aiGeneratedTagRemId,true));
     const root=candidate.nodes[0];
@@ -104,7 +104,7 @@ export async function auditControlled(o){
    }
    // %% articles remain public drafts. Re-render only the original frozen body
    // until an explicit promotion, including drafts in the historical writing bucket.
-   const linksOnly=waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion||projectionPolicyVersion);
+   const linksOnly=o.projectionOnly||waitingForFinal&&!promotion&&Boolean(item.receipt.referenceVersion||projectionPolicyVersion);
    if(waitingForFinal&&!promotion&&!linksOnly){
     if(pending?.stage==='approved'){pending.stage='cancelled';delete pending.issue;o.saveSync();}
     continue;
@@ -128,7 +128,7 @@ export async function auditControlled(o){
    }
    if(sync.retiredArticles?.[item.id]){delete sync.retiredArticles[item.id];o.saveSync();}
    assert.equal(remote.state,item.published?'published':'draft');assert.equal(remote.author.id,cfg.accountId);
-   if(item.published&&cfg.articlePropertyTags){
+   if(!o.projectionOnly&&item.published&&cfg.articlePropertyTags){
     try{
      const result=await syncArticleProperties(o,item.receipt,remote);
      remote=result.article;
@@ -165,6 +165,7 @@ export async function auditControlled(o){
    const planned=plannedSources.get(item.source.remId);
    const draftMode=planned?.nestedParentRemId?isPublicationDraft(planned):undefined;
    let source=linksOnly?structuredClone(item.source):promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
+   if(linksOnly)await refreshFrozenWritingLabels(reader,source);
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
@@ -199,7 +200,7 @@ export async function auditControlled(o){
    // A blog counterpart can appear, move or disappear without any article edits.
    const footerChanged=publisher.currentBlogFooter && !same(blogFooter,await publisher.currentBlogFooter(source.nodes[0]));
    const policyChanged=footerChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
-   if(item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
+   if(!o.projectionOnly&&item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
     const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
     const targetIds=new Set(reader.automaticDraftTime?.columnDocumentRemIds??[]);
     if(linksOnly&&(targetIds.has(source.parentRemId)||targetIds.has(source.columnParent?.documentRemId)||source.columnTargets?.some(column=>targetIds.has(column.documentRemId))||source.nodes[0]?.tags?.some(tag=>targetIds.has(tag.tagRemId)))){
@@ -211,20 +212,20 @@ export async function auditControlled(o){
     if(original.draftCompletedOn)source.draftCompletedOn=original.draftCompletedOn;
    }
    let policyMeta,policyPrepared;
-   if((decision.direction==='none'||decision.direction==='converged'||legacyTransition&&decision.direction==='local')&&(policyChanged||legacyTransition)){
+   if((decision.direction==='none'||decision.direction==='converged'||legacyTransition&&decision.direction==='local')&&(o.projectionOnly||policyChanged||legacyTransition)){
     policyMeta=await publisher.syncModel('metadata',{...metadataMode,draftCompletedOn,article:item.published?baselineArticle:remote});
     policyPrepared=await publisher.prepare(source.nodes,policyMeta.firstPublishedAt,policyMeta.seriesLabel??undefined,source.draftCompletedOn,legacyFooter);
     const cloud=await publisher.syncModel('view',{article:remote});
     if(!atom(policyPrepared,cloud))decision.direction='local';
     else if(legacyTransition||decision.direction==='converged')decision.direction='converged';
-    else {base.projectionPolicyVersion=projectionPolicyVersion;o.saveSync();}
+    else if(!o.projectionOnly){base.projectionPolicyVersion=projectionPolicyVersion;o.saveSync();}
    }
    if(decision.direction==='none'&&item.published&&item.receipt.referenceVersion){
     const projection=await publisher.prepare(source.nodes);
     if(projection.referenceVersion!==item.receipt.referenceVersion)decision.direction='local';
    }
    if(decision.direction==='none'){
-    const revision=sync.revisions[item.id];if(revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly||(projectionPolicyVersion&&revision.projectionPolicyVersion!==projectionPolicyVersion))){revision.stage='cancelled';delete revision.issue;o.saveSync();}
+    const revision=sync.revisions[item.id];if(!o.projectionOnly&&revision&&revision.stage==='approved'&&(revision.source?.fingerprint!==source.fingerprint||revision.prepared?.referenceVersion!==item.receipt?.referenceVersion||linksOnly||(projectionPolicyVersion&&revision.projectionPolicyVersion!==projectionPolicyVersion))){revision.stage='cancelled';delete revision.issue;o.saveSync();}
     report(item.id,title,'unchanged',undefined,sync.revisions[item.id]?.previewId);continue;
    }
    const meta=policyMeta??await publisher.syncModel('metadata',{...metadataMode,draftCompletedOn,article:item.published?baselineArticle:remote});
@@ -335,8 +336,9 @@ export async function auditControlled(o){
   }
  }
  delete sync.auditCursor;delete sync.auditWorkerPid;o.saveSync();
- state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:reports,issues:reports.filter(r=>r.issues.length).length};
- o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
+ const finalReports=o.projectionOnly?[...partialReports.values()]:reports;
+ state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:finalReports,issues:finalReports.filter(r=>r.issues.length).length};
+ o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:reports.filter(r=>r.issues.length).length};
 }
 
 export async function publishControlled(o){
@@ -483,9 +485,9 @@ export async function seedControlled(o){
 }
 
 async function main(){
- const {ArticleRemNoteMcp,ZhihuPublisher,writingPalette}=await import('../dist/workflows/remnote-zhihu-cli.js');
+ const {ArticleRemNoteMcp,ZhihuPublisher,configureWritingReader}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
- const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision'].includes(action)&&path.isAbsolute(configFile));
+ const [action,configFile,parentPid,argument,selected]=process.argv.slice(2);assert(['audit','audit-projections','publish','seed','publish-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
  assert.equal(read(path.join(home,'run.lock')).pid,Number(parentPid));process.kill(Number(parentPid),0);
  const cfg=read(configFile),stateFile=path.join(home,'state.json'),syncFile=path.join(home,'sync-state.json');
@@ -495,21 +497,24 @@ async function main(){
  if(action==='publish-revision')assert(exact&&cfg.unified&&cfg.controlledSync,'sync_exact_revision_required');
  const approval=exact?{id:exact[1],version:exact[2]}:undefined;
  const slot=approval?'manual:'+approval.version:argument;
- const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
+ const audit=['audit','audit-projections'].includes(action);
+ const projectionOnly=action==='audit-projections'?new Set(selected?.split(',')):undefined;
+ if(projectionOnly)assert(cfg.controlledSync&&projectionOnly.size&&[...projectionOnly].every(id=>/^[1-9]\d*$/u.test(id)&&state.receipts.some(r=>r.articleId===id&&['verified','archived'].includes(r.stage))),'sync_projection_selection_invalid');
+ const publisher=new ZhihuPublisher(cfg,audit?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
  reader.sharedPublishedTagRemId=cfg.unified?.sharedPublishedTagRemId;
- reader.writingPalette=writingPalette(cfg);
+ await configureWritingReader(reader,cfg);
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
- if(action==='audit')publisher.referenceReader=reader;
- const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+ if(audit)publisher.referenceReader=reader;
+ const options={cfg,state,sync,publisher,reader,slot,approval,projectionOnly,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(audit){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified&&!projectionOnly)await reader.discoverColumns(publisher);}const result=audit?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){

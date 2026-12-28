@@ -52,7 +52,7 @@ const publicRead = async (id: string) => ({
   author: { id: "author" },
 });
 describe("Zhihu reference rendering", () => {
-  it("routes ordinary titles and native aliases together, without marking a blog fallback as published", async () => {
+  it("routes ordinary titles and native aliases to a verified blog without an unpublished status", async () => {
     const publication = {
       noteId: () => "child",
       resolveTarget: vi.fn(async () => ({
@@ -82,7 +82,7 @@ describe("Zhihu reference rendering", () => {
       [{ text: "the alias", italic: true }],
     ]);
     expect(runs.at(-1)?.url).toBe("https://www.remnote.com/pricing");
-    expect(runs.filter((run) => run.referenceStatus)).toHaveLength(2);
+    expect(runs.filter((run) => run.referenceStatus)).toHaveLength(0);
     expect(nodes).toEqual(before);
     const nested = await projectReferences(
       [{ remId: "child", title: "Work", text: "Work", nestedDocumentRef: true, depth: 1 }],
@@ -91,8 +91,20 @@ describe("Zhihu reference rendering", () => {
       publicRead,
       publication,
     );
-    expect(nested.nestedLinksReady).toBe(false);
+    expect(nested.nestedLinksReady).toBe(true);
     expect(nested.nodes[0]?.richText?.[1]?.url).toBe("https://example.org/blog/r-61#node-r-62");
+  });
+  it("retains the unpublished status when the destination is the blog notice", async () => {
+    const publication = {
+      noteId: () => "child",
+      resolveTarget: async () => ({
+        kind: "notice" as const,
+        href: "https://example.org/blog/unpublished?target=t-123#node-unpublished",
+        title: "Work",
+      }),
+    };
+    const result = await projectReferences(body("child", "Work"), { receipts: [] }, "author", publicRead, publication);
+    expect(result.nodes[0]?.richText?.filter((run) => run.referenceStatus)).toHaveLength(2);
   });
   it("preserves native inline Rem-link aliases and exposes only verified public targets", async () => {
     const nodes: ArticleNode[] = [

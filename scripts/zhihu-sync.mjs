@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
-import {ArticleRemNoteMcp,ZhihuPublisher,writingPalette} from '../dist/workflows/remnote-zhihu-cli.js';
+import {ArticleRemNoteMcp,ZhihuPublisher,configureWritingReader} from '../dist/workflows/remnote-zhihu-cli.js';
 import {applyDraftDate,eligibleArticleSource,snapshotArticle,scanArticles,validateArticle,nextPublicationSlot,isPublicationDraft} from '../dist/workflows/remnote-zhihu.js';
 import {auditArticles,articleFeedback} from '../dist/workflows/remnote-zhihu-review.js';
 
@@ -32,7 +32,7 @@ const helper=async request=>{const result=JSON.parse(await run(cfg.python,[path.
 const publisher=new ZhihuPublisher(cfg,values.apply?'upload':'local');
 publisher.publish=async()=>{throw Error('Directional sync never publishes articles');};
 const reader=new ArticleRemNoteMcp();reader.secondary=cfg.unified?.secondary;
-reader.writingPalette=writingPalette(cfg);
+await configureWritingReader(reader,cfg);
 reader.automaticDraftTime=cfg.automaticDraftTime;
 let lockOwned=false;
 const lock=()=>{const fd=fs.openSync(path.join(home,'run.lock'),'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'directional-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);lockOwned=true;};

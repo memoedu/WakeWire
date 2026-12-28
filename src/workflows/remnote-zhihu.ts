@@ -554,6 +554,33 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
     .digest("hex");
 }
 
+async function markPendingWriting(reader: ArticleReader, nodes: ArticleNode[]) {
+  if (!reader.pendingWritingLabels) return;
+  const { ids, label } = await reader.pendingWritingLabels(nodes);
+  const pending = new Set(ids);
+  for (const node of nodes) {
+    if (node.writingTodo) {
+      delete node.writingTodo;
+      delete node.writingLabel;
+      const staticLabel = [...(reader.writingPalette ?? [])].find(([id]) => hasTag(node, id))?.[1];
+      if (staticLabel) node.writingLabel = staticLabel;
+    }
+    if (pending.delete(node.remId)) {
+      if (!node.depth || node.remType !== "text" || node.nestedDocumentRef)
+        throw Error("invalid pending writing command");
+      node.writingLabel = label;
+      node.writingTodo = true;
+    }
+  }
+  if (pending.size) throw Error("invalid pending writing command identity");
+}
+
+export async function refreshFrozenWritingLabels(reader: ArticleReader, source: ArticleSource) {
+  if (!reader.pendingWritingLabels) return;
+  await markPendingWriting(reader, source.nodes);
+  source.fingerprint = fingerprint(source.nodes, source.aiGeneratedTagRemId);
+}
+
 export function parseDraftDate(title: string, now: Date): string | undefined {
   const match = /^(?:(\d{2}|[1-9]\d{3})\.)?(\d{1,2})\.(\d{1,2})$/u.exec(title.trim());
   if (!match) return;
@@ -782,17 +809,7 @@ export async function snapshotArticle(
     }
   };
   await visit(remId, 0);
-  if (remnote.pendingWritingLabels) {
-    const { ids, label } = await remnote.pendingWritingLabels(nodes);
-    const pending = new Set(ids);
-    for (const node of nodes)
-      if (pending.has(node.remId)) {
-        if (!node.depth || node.remType !== "text" || node.nestedDocumentRef)
-          throw Error("invalid pending writing command");
-        node.writingLabel = label;
-        node.writingTodo = true;
-      }
-  }
+  await markPendingWriting(remnote, nodes);
   const root = nodes[0];
   if (!root || (!root.parentRemId && !allowRoot)) throw new Error("article root parent is missing");
   return {

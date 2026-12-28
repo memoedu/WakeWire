@@ -139,6 +139,7 @@ export async function projectReferences(
         throw Error("reference_invalid_receipt");
       if (!value.label && link.title) value.label = `「${label(link.title)}」`;
       value.url = link.href;
+      if (link.kind === "blog" || link.kind === "zhihu") delete value.status;
     }
     resolved.set(id, value);
     return value;
