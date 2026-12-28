@@ -30,6 +30,43 @@ const publicRead = async (id: string) => ({
   author: { id: "author" },
 });
 describe("Zhihu reference rendering", () => {
+  it("preserves native inline Rem-link aliases and exposes only verified public targets", async () => {
+    const nodes: ArticleNode[] = [
+      {
+        remId: "node",
+        depth: 1,
+        title: "Choose this path",
+        text: "Choose this path",
+        richText: [
+          { text: "Choose " },
+          { text: "this path", remLinkTargetId: "concept", bold: true },
+        ],
+      },
+    ];
+    const state: ArticleState = { receipts: [] };
+    const original = structuredClone(nodes);
+    const read = vi.fn(publicRead);
+    const privateLink = await projectReferences(nodes, state, "author", read);
+    expect(privateLink.nodes[0]?.text).toBe("Choose this path");
+    expect(privateLink.nodes[0]?.richText).toEqual([
+      { text: "Choose " },
+      { text: "this path", bold: true },
+    ]);
+    expect(read).not.toHaveBeenCalled();
+    state.receipts.push(receipt("concept", "123"));
+    const publicLink = await projectReferences(nodes, state, "author", read);
+    expect(publicLink.nodes[0]?.richText).toEqual([
+      { text: "Choose " },
+      {
+        type: "link",
+        url: "https://zhuanlan.zhihu.com/p/123",
+        children: [{ text: "this path", bold: true }],
+      },
+    ]);
+    expect(publicLink.nodes[0]?.text).toBe("Choose this path");
+    expect(publicLink.referenceVersion).not.toBe(privateLink.referenceVersion);
+    expect(nodes).toEqual(original);
+  });
   it("resolves a cycle in publication order without reading private subtrees or rewriting the source", async () => {
     const state: ArticleState = { receipts: [] };
     const a = body("b", "%%Second"),

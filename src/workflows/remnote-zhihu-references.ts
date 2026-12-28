@@ -31,6 +31,7 @@ export function hasReferences(nodes: ArticleNode[]) {
     (n) =>
       n.nestedDocumentRef ||
       n.inlineRefs?.length ||
+      n.richText?.some((run) => "remLinkTargetId" in run) ||
       internal.test(n.text) ||
       internal.test(JSON.stringify(n.richText)) ||
       n.text.includes("[["),
@@ -48,6 +49,7 @@ export async function projectReferences(
   if (!state) throw Error("reference_ledger_required");
   const { receipts, drafts } = state;
   const resolved = new Map<string, Target>();
+  const inlineLinks = new Map<string, string | null>();
   const nestedIds = new Set(
     nodes.filter((node) => node.nestedDocumentRef).map((node) => node.remId),
   );
@@ -151,13 +153,36 @@ export async function projectReferences(
     }
     const refs = node.inlineRefs ?? [];
     const used = new Set<string>();
+    let projectedInlineLink = false;
     const render = async (id: string, raw: string, style: Run = {}) => {
       const value = await target(id, raw);
       used.add(id);
       appendReference(value, style);
     };
     for (const run of node.richText ?? [{ text: refs.length ? node.title : node.text }]) {
-      if (run.type === "link" && typeof run.url === "string" && internal.test(run.url)) {
+      if ("remLinkTargetId" in run) {
+        const { remLinkTargetId: id, ...display } = run;
+        if (
+          typeof id !== "string" ||
+          !/^[\w-]+$/u.test(id) ||
+          typeof display.text !== "string" ||
+          internal.test(display.text) ||
+          /\[\[|\]\]/u.test(display.text)
+        )
+          throw Error("reference_unresolved");
+        // Preserve the authored alias. Only an independently verified published
+        // article can supply a public hyperlink for this otherwise private Rem.
+        if (!inlineLinks.has(id)) {
+          const value = receipts.some((receipt) => receipt.source.remId === id)
+            ? await target(id, display.text)
+            : undefined;
+          inlineLinks.set(id, value?.url ?? null);
+        }
+        const url = inlineLinks.get(id);
+        append(url && node.depth > 0 ? { type: "link", url, children: [display] } : display);
+        used.add(id);
+        projectedInlineLink = true;
+      } else if (run.type === "link" && typeof run.url === "string" && internal.test(run.url)) {
         const url = new URL(run.url);
         if (
           !["https:", "http:", "remnote:"].includes(url.protocol) ||
@@ -201,14 +226,20 @@ export async function projectReferences(
     }
     if (refs.some((r) => !used.has(r.targetRemId)) || internal.test(JSON.stringify(runs)))
       throw Error("reference_unresolved");
-    if (!used.size) {
+    if (!used.size && !projectedInlineLink) {
       projected.push(node);
       continue;
     }
     projected.push({ ...node, text: displayText(), richText: runs, inlineRefs: [] });
   }
   const referenceVersion = createHash("sha256")
-    .update(JSON.stringify([...resolved]))
+    .update(
+      JSON.stringify(
+        inlineLinks.size
+          ? { references: [...resolved], inlineLinks: [...inlineLinks] }
+          : [...resolved],
+      ),
+    )
     .digest("hex");
   return {
     nodes: projected,

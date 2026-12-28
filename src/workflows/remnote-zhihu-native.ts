@@ -19,6 +19,13 @@ const marked = z
     h: z.union([z.number(), z.string()]).optional(),
     url: z.string().optional(),
     iUrl: z.string().optional(),
+    // A native inline Rem link may display text different from its target title.
+    qId: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[\w-]+$/u)
+      .optional(),
     // A cleared editor work-in-progress flag has no visible formatting.
     workInProgressRem: z.literal(false).optional(),
   })
@@ -57,6 +64,7 @@ export function markedSnapshotContent(
         (("u" in part && typeof part.u === "boolean") ||
           ("code" in part && typeof part.code === "boolean") ||
           ("workInProgressRem" in part && part.workInProgressRem === false) ||
+          "qId" in part ||
           "tc" in part ||
           "h" in part),
     )
@@ -81,6 +89,11 @@ export function markedSnapshotContent(
         ...(p.q || p.code ? { code: true } : {}),
       };
       const url = p.iUrl ?? p.url;
+      if (p.qId) {
+        if (p.iUrl !== undefined || p.url !== undefined)
+          throw Error("native rich text link is ambiguous");
+        return { ...content, remLinkTargetId: p.qId };
+      }
       if (!url) return content;
       const parsed = new URL(url);
       if (

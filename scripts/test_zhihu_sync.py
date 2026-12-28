@@ -141,6 +141,15 @@ class SyncHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'sync_reference_requires_review'):
             main({'action':'plan','source':source,'baseline':source,'article':article})
 
+    def test_native_inline_rem_link_keeps_alias_and_rejects_overwriting_linked_node(self):
+        source,article=fixture()
+        source['nodes'][1]['richText']=[{'text':'Body','remLinkTargetId':'concept'}]
+        request={'action':'plan','source':source,'baseline':source,'article':article}
+        self.assertEqual(main(request)['changes'],[])
+        article['content']=article['content'].replace('Body','<a href="https://zhuanlan.zhihu.com/p/456">Body</a>')
+        with self.assertRaisesRegex(ValueError,'sync_reference_requires_review'):
+            main(request)
+
     def test_remote_title_change_reuses_root_identity(self):
         source,article=fixture();article['title']='Changed title'
         plan=main({'action':'plan','source':source,'baseline':source,'article':article})

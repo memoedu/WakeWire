@@ -72,6 +72,33 @@ describe("native article marks", () => {
       ),
     ).toThrow();
   });
+  it("retains the target identity and authored alias of a native inline Rem link", () => {
+    expect(
+      markedSnapshotContent(
+        [
+          "before ",
+          { i: "m", text: "custom alias", qId: "concept-id", workInProgressRem: false, b: true },
+          " after",
+        ],
+        [],
+      ),
+    ).toEqual([
+      { text: "before " },
+      { text: "custom alias", bold: true, remLinkTargetId: "concept-id" },
+      { text: " after" },
+    ]);
+    expect(markedSnapshotContent([{ i: "m", text: "alias", qId: "concept" }], [])).toEqual([
+      { text: "alias", remLinkTargetId: "concept" },
+    ]);
+    for (const extra of [
+      { qId: "https://private.example" },
+      { iUrl: "https://example.com" },
+      { workInProgressRem: true },
+    ])
+      expect(() =>
+        markedSnapshotContent([{ i: "m", text: "alias", qId: "concept", ...extra }], []),
+      ).toThrow();
+  });
   class Reader extends ArticleRemNoteMcp {
     calls: string[] = [];
     native: unknown[] = ["Ordinary ", { i: "m", text: "underlined", u: true }];
