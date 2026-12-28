@@ -75,6 +75,23 @@ def matches(cloud, expected):
     return all(cloud.get(k) == expected[k] for k in ("title", "text", "format"))
 
 
+def pin_body_matches(part, record):
+    content = part.get("content", "")
+    if part.get("title") == record["title"]:
+        return normalize(content) == record["text"] and format_structure(content) == record["format"]
+    if part.get("title"):
+        return False
+    # Zhihu's pin endpoint flattens the title into the text part and converts
+    # internal article URL labels to the article titles. The generated row
+    # already contains the exact expected title; retain its original href.
+    body = re.sub(
+        r'(《([^<>]+)》 <a href="(https://zhuanlan\.zhihu\.com/p/\d+)">)\3(</a>)',
+        lambda match: match[1] + match[2] + match[4], record["html"],
+    )
+    expected = escape(record["title"]) + " | " + body
+    return normalize(content) == normalize(expected) and format_structure(content) == format_structure(expected)
+
+
 def verify_pin(client, record):
     pin_id = numeric(record["pinId"])
     pin = client._get("https://www.zhihu.com/api/v4/pins/" + pin_id)
@@ -84,8 +101,7 @@ def verify_pin(client, record):
     parts = pin["content"]
     require(len(parts) == 1 and parts[0]["type"] == "text", "pin_layout")
     part = parts[0]
-    require(part.get("title") == record["title"] and normalize(part["content"]) == record["text"]
-            and format_structure(part["content"]) == record["format"], "pin_readback")
+    require(pin_body_matches(part, record), "pin_readback")
     record.update(stage="published", url="https://www.zhihu.com/pin/" + pin_id)
     record.setdefault("publishedAt", datetime.now(SHANGHAI).isoformat())
 
