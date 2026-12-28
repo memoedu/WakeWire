@@ -393,7 +393,15 @@ export async function publishControlled(o){
   if(revision.promotion&&!receipt.promotionSlot){receipt.promotionSlot=revision.submittedSlot;receipt.stage='verified';}
   if(!revision.prepared.referenceVersion)delete receipt.referenceVersion;
   Object.assign(receipt,revision.prepared,{source:revision.source,bodyText:revision.bodyText,firstPublishedAt:revision.firstPublishedAt,seriesLabel:revision.seriesLabel});
-  o.saveState();revision.stage='completed';delete revision.issue;revision.updatedAt=new Date().toISOString();o.saveSync();
+  o.saveState();revision.stage='completed';delete revision.issue;revision.updatedAt=new Date().toISOString();
+  const submission=sync.updatedSlots[revision.submittedSlot];
+  if(submission?.articleId===revision.articleId){
+   submission.verifiedAt=revision.updatedAt;submission.version=revision.version;submission.createdEpoch=raw.created;
+   // Prefer the platform's update time when it falls within the verified submission window.
+   if(Number.isInteger(raw.updated)&&raw.updated>=Math.floor(Date.parse(submission.at)/1000)&&raw.updated<=Math.ceil(Date.parse(revision.updatedAt)/1000))
+    submission.updatedEpoch=raw.updated;
+  }
+  o.saveSync();
   updates.push({id:revision.articleId,title:revision.prepared.title,url:`https://zhuanlan.zhihu.com/p/${revision.articleId}`,kind:'update'});
  };
  const result=()=>({updated,updates,...(sync.updatedSlots[slot]?.promotion?{promotionSlotConsumed:true}:{})});
