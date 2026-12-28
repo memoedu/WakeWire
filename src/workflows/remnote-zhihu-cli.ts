@@ -42,7 +42,13 @@ import {
   preparedPublicationSummary,
   publishPreparedArticles,
 } from "./remnote-zhihu-publish.js";
-import { hasReferences, type Publication, projectReferences } from "./remnote-zhihu-references.js";
+import {
+  type BlogFooter,
+  hasReferences,
+  type Publication,
+  projectFooter,
+  projectReferences,
+} from "./remnote-zhihu-references.js";
 import { articleFeedback, auditArticles, reviewIssue } from "./remnote-zhihu-review.js";
 
 const WorkerSsh = z
@@ -922,12 +928,20 @@ export class ZhihuPublisher implements ArticlePublisher {
   }
   referenceState?: ArticleState;
   referenceReader?: ArticleRemNoteMcp;
+  async currentBlogFooter(root: ArticleNode) {
+    const settings = this.config.publishing;
+    if (!settings) return;
+    const engine = await import(pathToFileURL(settings.module).href);
+    return engine
+      .publication({ platform: "zhihu", blog: engine.verifiedBlog(settings) })
+      .articleFooter(root);
+  }
   private async project(nodes: ArticleNode[]) {
     const settings = this.config.publishing;
     let temporary: ArticleRemNoteMcp | undefined;
     try {
       let publication: Publication | undefined;
-      if (settings && hasReferences(nodes)) {
+      if (settings) {
         const engine = await import(pathToFileURL(settings.module).href);
         publication = engine.publication({
           platform: "zhihu",
@@ -943,13 +957,14 @@ export class ZhihuPublisher implements ArticlePublisher {
           },
         });
       }
-      return await projectReferences(
+      const projected = await projectReferences(
         nodes,
         this.referenceState,
         this.config.accountId,
         (id) => this.syncModel("read-article", { id }),
         publication,
       );
+      return projectFooter(nodes[0], projected, publication);
     } finally {
       await temporary?.close();
     }
@@ -967,6 +982,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     format: string;
     hierarchyMode?: string;
     referenceVersion?: string;
+    blogFooter?: BlogFooter | undefined;
     nestedLinksReady?: boolean;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
@@ -974,6 +990,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     const projection = await this.project(nodes);
     const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
       nodes: projection.nodes,
+      blogFooter: projection.blogFooter,
       ...(draftCompletedOn && this.config.unified && !legacyFooter ? { draftCompletedOn } : {}),
       ...(firstPublishedAt && (!this.config.unified || legacyFooter) ? { firstPublishedAt } : {}),
       ...(seriesLabel && (!this.config.unified || legacyFooter) ? { seriesLabel } : {}),
@@ -988,6 +1005,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     });
     return Object.assign(
       result,
+      { blogFooter: projection.blogFooter },
       projection.referenceVersion ? { referenceVersion: projection.referenceVersion } : {},
       projection.nestedLinksReady === undefined
         ? {}
@@ -1703,7 +1721,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         if (!draft?.draftId) throw new Error("no review draft for this source");
         if (!eligibleArticleSource(draft.source))
           throw new Error("ineligible article source for review");
-        if (hasReferences(draft.source.nodes)) {
+        if (config.publishing || draft.referenceVersion || hasReferences(draft.source.nodes)) {
           const current = await matchesCurrentReferences(config, state, draft);
           if (!current) throw Error("reference_changed_review_required");
         }

@@ -75,6 +75,7 @@ export interface ArticleSource {
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId?: string | undefined };
 }
 export interface ArticleReceipt {
+  blogFooter?: { text: string; href: string } | undefined;
   referenceVersion?: string;
   publishedEpoch?: number;
   legacyArchived?: true;
@@ -151,6 +152,7 @@ export interface CloudDraft {
   editorUrl: string;
 }
 export interface ArticleDraft {
+  blogFooter?: { text: string; href: string } | undefined;
   nestedLinksReady?: boolean;
   referenceVersion?: string;
   source: ArticleSource;
@@ -405,6 +407,7 @@ export interface ArticlePublisher {
     format: string;
     hierarchyMode?: string;
     referenceVersion?: string;
+    blogFooter?: { text: string; href: string } | undefined;
     nestedLinksReady?: boolean;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
