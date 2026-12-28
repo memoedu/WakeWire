@@ -386,8 +386,19 @@ export async function publishControlled(o){
    try{await publisher.ensurePublicationPermission(revision.articleId,revision.prepared,permission);}
    catch{throw Error('sync_revision_copyright_restore_pending');}
   }
-  const raw=await readOnly(()=>publisher.syncModel('read-article',{id:revision.articleId}));
-  assert(atom(await publisher.syncModel('view',{article:raw}),revision.prepared),'sync_revision_changed_before_baseline');
+  // The independent article endpoint can still return the exact previous
+  // body after verifyBody has already seen the approved edit. Only poll that
+  // known old version. Never replay an update or accept a third version.
+  let raw;
+  for(const delay of [0,2000,6000]){
+   if(delay)await (o.readPause??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(delay);
+   const latest=await readOnly(()=>publisher.syncModel('read-article',{id:revision.articleId}));
+   assert(String(latest.id)===revision.articleId&&latest.author?.id===cfg.accountId&&latest.state==='published'&&
+    latest.is_visible!==false&&!latest.content_need_truncated,'sync_revision_public_identity_changed');
+   if(atom(await publisher.syncModel('view',{article:latest}),revision.prepared)){raw=latest;break;}
+   if(latest.title!==revision.expectedPublic.title||latest.content!==revision.expectedPublic.content)break;
+  }
+  assert(raw,'sync_revision_changed_before_baseline');
   assert(same(acceptedColumns(raw),expected),'sync_revision_column_membership_changed');
   assert.equal(raw.created,revision.expectedPublic.created,'sync_revision_public_timestamp_changed');
   if(cfg.articlePropertyTags&&permission!==undefined)assert.equal(raw.copyright_permission,permission,'sync_revision_copyright_restore_pending');
