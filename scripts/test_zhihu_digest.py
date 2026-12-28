@@ -128,6 +128,26 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(result["historical"][0]["url"], "https://www.zhihu.com/pin/91")
         self.client.create_pin.assert_called_once()
 
+    def test_platform_flattened_title_and_internal_link_label_readback(self):
+        version = self.review()
+        record = json.loads(self.record.read_text(encoding="utf8"))
+        self.client.create_pin.return_value = {"id": "91"}
+        canonical = (record["title"] + ' | <p>今天新发布了 1 篇文章。</p>'
+                     '<p>1. 《A &lt; B》 <a href="https://zhuanlan.zhihu.com/p/25" '
+                     'data-icon-type="link" class="internal">A &lt; B</a></p>')
+        pin = dict(id=91, type="pin", state="normal", author={"id": "owner"}, is_deleted=False,
+                   view_permission="all", content=[dict(type="text", content=canonical.replace('/25"', '/26"'))])
+        self.client._get.side_effect = lambda url: pin if "/pins/" in url else self.article
+        with self.assertRaisesRegex(ValueError, "pin_readback"):
+            self.invoke("publish-digest", version)
+        pin["content"][0]["content"] = canonical.replace("1 篇", "2 篇")
+        with self.assertRaisesRegex(ValueError, "pin_readback"):
+            self.invoke("verify-digest")
+        pin["content"][0]["content"] = canonical
+        self.assertEqual(self.invoke("verify-digest")["url"], "https://www.zhihu.com/pin/91")
+        self.assertEqual(self.invoke()["status"], "published")
+        self.client.create_pin.assert_called_once()
+
     def test_scheduled_auto_publish_waits_for_closed_day_and_never_duplicates(self):
         self.client.create_pin.return_value = {"id": "91"}
 
