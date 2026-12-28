@@ -36,7 +36,11 @@ import {
 } from "./remnote-zhihu.js";
 import type { DraftTimeConfig } from "./remnote-zhihu-draft-time.js";
 import { hasRedForeground, markedSnapshotContent } from "./remnote-zhihu-native.js";
-import { articleReviewVersion, publicReviews } from "./remnote-zhihu-public-reviews.js";
+import {
+  articleReviewVersion,
+  deferScheduledAudit,
+  publicReviews,
+} from "./remnote-zhihu-public-reviews.js";
 import {
   archivePreparedArticles,
   preparedPublicationSummary,
@@ -1553,6 +1557,15 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
   const preparedPublication = action === "publish-now";
   let activeState: ArticleState | undefined;
   try {
+    if (
+      requested === "tick" &&
+      config.unified?.articlesEnabled &&
+      !config.retired &&
+      deferScheduledAudit(home, atomicJson)
+    ) {
+      console.log(JSON.stringify({ status: "deferred", reason: "workbench-review" }));
+      return;
+    }
     if (["run", "tick", "audit", "publish-now", "adopt", "draft", "approve-draft"].includes(action))
       activeState = readState(path.join(home, "state.json"));
     if (!preparedPublication && action !== "approve-draft") await reader();
