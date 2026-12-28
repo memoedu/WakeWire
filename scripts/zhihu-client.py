@@ -8,6 +8,7 @@ import sys
 import time
 from contextlib import ExitStack
 from datetime import datetime
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -23,6 +24,7 @@ from zhihu_article_format import (
     format_structure,
     mention_names,
     apply_mentions,
+    canonical_link,
     canonical_cards,
     normalize,
     prepare as prepare_layout,
@@ -64,7 +66,29 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, mentio
     return finish_prepared(result, first_published_at, mention_bindings, series_label)
 
 
-def finish_prepared(result, first_published_at, mention_bindings, series_label, draft_completed_on=None):
+def blog_footer_html(footer):
+    href = footer.get("href", "")
+    if (footer.get("text") != "在我的 Blog 上阅读" or
+            not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/blog/r-(?:[a-f0-9]{2})+#node-r-(?:[a-f0-9]{2})+", href)):
+        raise ValueError("article_blog_footer_invalid")
+    return '<p><a href="' + escape(href, quote=True) + '">' + footer["text"] + '</a></p>'
+
+
+def split_blog_footer(html, footer):
+    # Only an exact, receipted final paragraph belongs to the publisher.
+    # Never discard an author link by its visible text alone.
+    if not footer:
+        return html, ""
+    blog_footer_html(footer)
+    match = re.search(r"""<p(?:\s[^>]*)?>\s*<a\s+([^>]*)>在我的 Blog 上阅读</a>\s*</p>\s*\Z""", html, re.I)
+    hrefs = re.findall(r"""(?:^|\s)href\s*=\s*(['"])(.*?)\1""", match[1], re.I) if match else []
+    if (not match or len(hrefs) != 1 or canonical_link(unescape(hrefs[0][1])) != footer["href"]
+            or footer["text"] not in match[0]):
+        raise ValueError("sync_blog_footer_changed")
+    return html[:match.start()], match[0]
+
+
+def finish_prepared(result, first_published_at, mention_bindings, series_label, draft_completed_on=None, blog_footer=None):
     if draft_completed_on is not None:
         if (first_published_at is not None or series_label is not None or
                 not re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?: [0-9]{2}:[0-9]{2})?", draft_completed_on)):
@@ -82,6 +106,10 @@ def finish_prepared(result, first_published_at, mention_bindings, series_label, 
         result["seriesLabel"] = series_label
     bindings = mention_bindings or []
     result["html"] = apply_mentions(result["html"], bindings)
+    if blog_footer:
+        line = blog_footer_html(blog_footer)
+        if not result["html"].rstrip().endswith(line):
+            result["html"] += line
     result["text"] = normalize(result["html"])
     result["format"] = format_structure(result["html"])
     result["mentionBindings"] = sorted(bindings, key=lambda item: item["name"])
@@ -542,7 +570,7 @@ def main(request):
             names = mention_names(base["html"])
             bindings = resolve_mentions(checked_client(), names, request.get("mentionBindings", [])) if names else []
             result = finish_prepared(base, request.get("firstPublishedAt"), bindings, request.get("seriesLabel"),
-                                     request.get("draftCompletedOn"))
+                                     request.get("draftCompletedOn"), request.get("blogFooter"))
             if execution:
                 result["layoutExecution"] = execution
         return result

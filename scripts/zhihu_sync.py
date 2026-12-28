@@ -67,7 +67,10 @@ def article_plan(source,article,split=body):
 def main(request):
     action=request['action']
     expected=request.get('draftCompletedOn')
-    split = (lambda article: unified_body(article,expected)) if request.get('plainBody') else body
+    def split(article):
+        content,_=adapter.split_blog_footer(article['content'],request.get('blogFooter'))
+        source={**article,'content':content}
+        return unified_body(source,expected) if request.get('plainBody') else body(source)
     def project(source, article):
         return article_plan(source, article, split)
     if action=='reconcile':
@@ -78,7 +81,7 @@ def main(request):
     if action=='metadata':
         html,footer=split(request['article'])
         if not footer or request.get("plainBody"):return {'body':html,'firstPublishedAt':None,'seriesLabel':None}
-        match=FOOTER.search(request['article']['content'])
+        match=FOOTER.search(footer)
         series=re.search(r'第\d+\s*篇\s*\|\s*day\s*\d+',footer)
         return {'body':html,'firstPublishedAt':match[3],'seriesLabel':series[0] if series else None}
     if action=='view':
