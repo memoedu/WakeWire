@@ -240,10 +240,15 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(o.calls.update).toBe(1);
  });
  it('updates the original article only in its approved slot without a RemNote reader',async()=>{
-  const o=await fixture();await auditControlled(o);
+  const o=await fixture();o.remote.created=1700000000;
+  const update=o.publisher.updatePublished;
+  o.publisher.updatePublished=async args=>{const result=await update(args);o.remote.updated=Math.floor(Date.now()/1000);return result;};
+  await auditControlled(o);
   o.reader=new Proxy({},{get:()=>{throw Error('RemNote must not be used during publication');}});
   expect((await publishControlled(o)).updated).toBe(1);expect(o.calls.update).toBe(1);
   expect(o.sync.revisions['123'].stage).toBe('completed');expect(o.state.receipts[0].articleId).toBe('123');expect(o.state.receipts[0].slot).toBe('initial');
+  expect(o.sync.updatedSlots[o.slot]).toMatchObject({articleId:'123',verifiedAt:o.sync.revisions['123'].updatedAt,version:o.sync.revisions['123'].version,createdEpoch:o.remote.created,updatedEpoch:o.remote.updated});
+  expect(o.calls.savedSync.at(-1).updatedSlots[o.slot]).toEqual(o.sync.updatedSlots[o.slot]);
   expect(o.sync.articles['123'].sourceBaseline.fingerprint).toBe(o.sync.revisions['123'].source.fingerprint);
   expect((await publishControlled(o)).updated).toBe(0);expect(o.calls.update).toBe(1);
  });
@@ -319,6 +324,7 @@ describe('controlled article sync ownership and recovery',()=>{
  it('does not repeat an unknown publication result even at a later slot',async()=>{
   const o=await fixture();await auditControlled(o);o.publisher.updatePublished=async()=>{o.calls.update++;throw Error('timeout');};
   await publishControlled(o);expect(o.sync.revisions['123'].stage).toBe('submitting');expect(o.state.syncFeedback.issues).toBe(1);
+  expect(o.sync.updatedSlots[o.slot].verifiedAt).toBeUndefined();
   await publishControlled(o);o.slot='2026-01-03T22:30+08:00';await publishControlled(o);expect(o.calls.update).toBe(1);
  });
  it('restores only an original column missing after a verified revision',async()=>{
