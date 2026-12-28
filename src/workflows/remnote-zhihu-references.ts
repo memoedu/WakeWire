@@ -4,7 +4,9 @@ import type { ArticleNode, ArticleState } from "./remnote-zhihu.js";
 type Run = Record<string, unknown>;
 type ReferenceStatus = "[此文未发布]" | "[此文待发布]";
 type Target = { label: string; status?: ReferenceStatus; url?: string };
+export type BlogFooter = { text: string; href: string };
 export interface Publication {
+  articleFooter?(root: ArticleNode): BlogFooter | undefined;
   resolveTarget(
     id: string,
     title: string,
@@ -12,6 +14,18 @@ export interface Publication {
     verified?: { url: string; title: string },
   ): Promise<{ kind: "zhihu" | "blog" | "notice"; href: string; title: string }>;
   noteId(url: string): string | undefined;
+}
+export function projectFooter(
+  root: ArticleNode | undefined,
+  projection: { nodes: ArticleNode[]; referenceVersion?: string; nestedLinksReady?: boolean },
+  publication?: Publication,
+) {
+  const blogFooter = root && publication?.articleFooter?.(root);
+  if (!blogFooter) return { ...projection, blogFooter: undefined };
+  const referenceVersion = createHash("sha256")
+    .update(JSON.stringify([projection.referenceVersion, blogFooter.href, blogFooter.text]))
+    .digest("hex");
+  return { ...projection, blogFooter, referenceVersion };
 }
 type PublicArticle = {
   id: string | number;

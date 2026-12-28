@@ -172,6 +172,23 @@ function taggedFixture() {
 }
 
 describe("RemNote to Zhihu publishing", () => {
+  it("retains pending command source while binding the checked display label to the article fingerprint", async () => {
+    const f = fixture();
+    const child = f.nodes.get("child") as ArticleRem;
+    child.remType = "text";
+    child.title = "% 补充例子";
+    const label = String.raw`\color{#7040a0}{\text{AI 待办}}`;
+    const before = await snapshotArticle(f.remnote, "one");
+    f.remnote.pendingWritingLabels = async () => ({ ids: ["child"], label });
+    const after = await snapshotArticle(f.remnote, "one");
+    expect(after.nodes[1]?.writingTodo).toBe(true);
+    expect(after.nodes[1]?.writingLabel).toBe(label);
+    expect(after.nodes[1]?.title).toBe(child.title);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    f.remnote.pendingWritingLabels = async () => ({ ids: [], label });
+    expect((await snapshotArticle(f.remnote, "one")).fingerprint).toBe(before.fingerprint);
+  });
+
   it("binds only native body tags and invalidates stale reviews without selecting another article", async () => {
     const f = fixture();
     const label = String.raw`\color{#24669b}{\text{题外话}}`;

@@ -11,6 +11,43 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_final_blog_line_follows_both_date_styles_and_roundtrips(self):
+        from urllib.parse import quote
+        from zhihu_sync import adapter
+        source,original=fixture()
+        footer={'text':'在我的 Blog 上阅读','href':'https://example.org/blog/r-61#node-r-726f6f74'}
+        line=adapter.blog_footer_html(footer)
+        self.assertEqual(line,'<p><a href="https://example.org/blog/r-61#node-r-726f6f74">在我的 Blog 上阅读</a></p>')
+        body='<ul><li>Body</li></ul>'
+        for date in (None,'2026.01.01 12:00'):
+            rendered=adapter.finish_prepared({'html':body},None,None,None,date,footer)
+            self.assertTrue(rendered['html'].endswith(line))
+            self.assertEqual(rendered['html'].count(footer['text']),1)
+            config=dict(plainBody=True,draftCompletedOn=date,blogFooter=footer)
+            before={**original,'content':rendered['html']}
+            wrapped='https://link.zhihu.com/?target='+quote(footer['href'],safe='')
+            article={**before,'content':before['content'].replace(footer['href'],wrapped)}
+            self.assertEqual(main(dict(config,action='metadata',article=article))['body'],body)
+            self.assertEqual(main(dict(config,action='reconcile',article=article,baselineArticle=before,
+                                       baselineSource=source,source=source))['direction'],'none')
+            unrelated={**article,'content':article['content'].replace('Body','Edited')}
+            with self.assertRaisesRegex(ValueError,'sync_remote_deletion_or_ambiguous_replacement'):
+                main(dict(config,action='plan',source=source,baseline=source,article=unrelated))
+            changed={**article,'content':article['content'].replace('Body','Body!')}
+            plan=main(dict(config,action='plan',source=source,baseline=source,article=changed))
+            self.assertEqual([row['oldId'] for row in plan['changes']],['body'])
+            self.assertNotIn(footer['text'],str(plan['changes']))
+        legacy={**original,'content':original['content']+line}
+        self.assertEqual(main(dict(action='metadata',blogFooter=footer,article=legacy)),
+                         dict(body=body,firstPublishedAt='2026.01.01 12:00',seriesLabel='第2 篇 | day 1'))
+        # A matching line without a publishing receipt belongs to the author.
+        self.assertEqual(main(dict(action='metadata',plainBody=True,article=legacy))['body'],legacy['content'])
+        for forged in (line.replace('r-61','r-62'),line.replace('阅读','浏览'),'',line+'<p>after</p>'):
+            with self.assertRaisesRegex(ValueError,'sync_blog_footer_changed'):
+                main(dict(action='metadata',plainBody=True,blogFooter=footer,article={'content':body+forged}))
+        with self.assertRaisesRegex(ValueError,'article_blog_footer_invalid'):
+            adapter.blog_footer_html({**footer,'href':'https://example.org/blog/unpublished'})
+
     def test_missing_article_requires_complete_authenticated_inventory(self):
         from zhihu_sync import adapter
         client=MagicMock()

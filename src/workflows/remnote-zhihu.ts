@@ -24,6 +24,9 @@ export interface ColumnDocument {
 }
 export interface ArticleReader extends RemNoteReader {
   writingPalette?: ReadonlyMap<string, string> | undefined;
+  pendingWritingLabels?:
+    | ((nodes: ArticleNode[]) => Promise<{ ids: string[]; label: string }>)
+    | undefined;
   automaticDraftTime?: DraftTimeConfig | undefined;
   columnDocuments?: ColumnDocument[];
   unmatchedColumnDocuments?: string[];
@@ -48,6 +51,7 @@ export interface ArticleReader extends RemNoteReader {
 }
 export interface ArticleNode extends ArticleRem {
   writingLabel?: string;
+  writingTodo?: true;
   depth: number;
   text: string;
   richText?: Array<Record<string, unknown>>;
@@ -71,6 +75,7 @@ export interface ArticleSource {
   tagTrigger?: { triggerTagRemId: string; publishedTagRemId?: string | undefined };
 }
 export interface ArticleReceipt {
+  blogFooter?: { text: string; href: string } | undefined;
   referenceVersion?: string;
   publishedEpoch?: number;
   legacyArchived?: true;
@@ -147,6 +152,7 @@ export interface CloudDraft {
   editorUrl: string;
 }
 export interface ArticleDraft {
+  blogFooter?: { text: string; href: string } | undefined;
   nestedLinksReady?: boolean;
   referenceVersion?: string;
   source: ArticleSource;
@@ -401,6 +407,7 @@ export interface ArticlePublisher {
     format: string;
     hierarchyMode?: string;
     referenceVersion?: string;
+    blogFooter?: { text: string; href: string } | undefined;
     nestedLinksReady?: boolean;
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
@@ -539,6 +546,7 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
             : []),
           ...(n.nestedDocumentRef ? ["nested-document"] : []),
           ...(n.writingLabel ? [["writing-label", n.writingLabel]] : []),
+          ...(n.writingTodo ? ["writing-todo"] : []),
           ...(n.publicationDraft ? [true] : []),
         ]),
       ),
@@ -774,6 +782,17 @@ export async function snapshotArticle(
     }
   };
   await visit(remId, 0);
+  if (remnote.pendingWritingLabels) {
+    const { ids, label } = await remnote.pendingWritingLabels(nodes);
+    const pending = new Set(ids);
+    for (const node of nodes)
+      if (pending.has(node.remId)) {
+        if (!node.depth || node.remType !== "text" || node.nestedDocumentRef)
+          throw Error("invalid pending writing command");
+        node.writingLabel = label;
+        node.writingTodo = true;
+      }
+  }
   const root = nodes[0];
   if (!root || (!root.parentRemId && !allowRoot)) throw new Error("article root parent is missing");
   return {

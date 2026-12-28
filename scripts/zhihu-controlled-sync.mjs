@@ -186,7 +186,8 @@ export async function auditControlled(o){
    const legacyTransition=item.published&&item.receipt.legacyArchived&&!legacyFooter
     ?await publisher.syncModel('legacy-footer-transition',{before:baselineArticle,article:remote}):null;
    if(legacyTransition){baselineArticle=legacyTransition.baseline;legacyFooter=true;}
-   const metadataMode=legacyFooter?{plainBody:false}:{};
+   const blogFooter=(item.published?item.receipt:item.draft)?.blogFooter;
+   const metadataMode={...(legacyFooter?{plainBody:false}:{}),...(blogFooter?{blogFooter}:{})};
    const decision=linksOnly?{direction:'none'}:promotion?{direction:'local'}:await publisher.syncModel('reconcile',{...metadataMode,draftCompletedOn,allowSourceRemoval:item.published,baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
    if(source.draftCompletedOn!==draftCompletedOn){
     if(!['none','local'].includes(decision.direction))throw Error('sync_draft_date_conflict');
@@ -195,7 +196,9 @@ export async function auditControlled(o){
    if(decision.direction==='conflict')throw Error(decision.code);
    // Use the original verified content for retrospective draft dates, including
    // a policy-only revision of an otherwise unchanged article.
-   const policyChanged=Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
+   // A blog counterpart can appear, move or disappear without any article edits.
+   const footerChanged=publisher.currentBlogFooter && !same(blogFooter,await publisher.currentBlogFooter(source.nodes[0]));
+   const policyChanged=footerChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
    if(item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
     const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
     const targetIds=new Set(reader.automaticDraftTime?.columnDocumentRemIds??[]);

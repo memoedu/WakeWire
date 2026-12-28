@@ -20,6 +20,23 @@ spec.loader.exec_module(adapter)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_pending_writing_label_replaces_only_native_prefix(self):
+        from copy import deepcopy
+        label = r'\color{#7040a0}{\text{AI 待办}}'
+        nodes = [{'depth': 0, 'text': '%文章', 'remType': 'document'},
+                 {'depth': 1, 'text': '％ 补一个例子', 'remType': 'text', 'writingLabel': label,
+                  'writingTodo': True, 'richText': [{'text': '％'}, {'text': ' '}, {'text': '补一个例子', 'bold': True}]},
+                 {'depth': 2, 'text': '保留 20%', 'remType': 'text'},
+                 {'depth': 1, 'text': '% 未归属', 'remType': 'text'}]
+        original = deepcopy(nodes)
+        result = adapter.prepare_layout(nodes)
+        self.assertIn('alt="' + label + '"', result['html'])
+        self.assertIn('<strong>补一个例子</strong>', result['html'])
+        self.assertIn('保留 20%', result['html'])
+        self.assertIn('% 未归属', result['html'])
+        self.assertNotIn('％', result['html'])
+        self.assertEqual(nodes, original)
+
     def test_writing_labels_keep_scopes_and_standalone_cards(self):
         label = r"\color{#24669b}{\text{题外话}}"
         def node(text, depth, **extra):

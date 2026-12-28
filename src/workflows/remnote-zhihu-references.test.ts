@@ -1,6 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ArticleNode, ArticleReceipt, ArticleState } from "./remnote-zhihu.js";
-import { projectReferences } from "./remnote-zhihu-references.js";
+import { projectFooter, projectReferences } from "./remnote-zhihu-references.js";
+
+it("binds a footer without inline links to the review version without editing the source", async () => {
+  const root = { remId: "a", depth: 0, title: "Title", text: "Title" };
+  const nodes = [root];
+  const before = structuredClone(nodes);
+  const projection = await projectReferences(nodes, undefined, "author", vi.fn());
+  const footer = { text: "在我的 Blog 上阅读", href: "https://example.org/blog/r-61#node-r-61" };
+  const engine = { articleFooter: vi.fn(() => footer), resolveTarget: vi.fn(), noteId: vi.fn() };
+  const first = projectFooter(root, projection, engine);
+  expect(first.blogFooter).toEqual(footer);
+  expect(first.referenceVersion).toBeTruthy();
+  expect(first.referenceVersion).toEqual(projectFooter(root, projection, engine).referenceVersion);
+  expect(projectFooter(root, projection).referenceVersion).toBeUndefined();
+  engine.articleFooter.mockReturnValue({
+    ...footer,
+    href: "https://example.org/blog/r-62#node-r-61",
+  });
+  expect(first.referenceVersion).not.toEqual(
+    projectFooter(root, projection, engine).referenceVersion,
+  );
+  expect(nodes).toEqual(before);
+});
 
 function body(id: string, name: string): ArticleNode[] {
   return [
