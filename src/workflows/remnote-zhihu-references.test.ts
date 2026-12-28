@@ -103,7 +103,13 @@ describe("Zhihu reference rendering", () => {
         title: "Work",
       }),
     };
-    const result = await projectReferences(body("child", "Work"), { receipts: [] }, "author", publicRead, publication);
+    const result = await projectReferences(
+      body("child", "Work"),
+      { receipts: [] },
+      "author",
+      publicRead,
+      publication,
+    );
     expect(result.nodes[0]?.richText?.filter((run) => run.referenceStatus)).toHaveLength(2);
   });
   it("preserves native inline Rem-link aliases and exposes only verified public targets", async () => {

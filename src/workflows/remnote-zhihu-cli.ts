@@ -1187,7 +1187,14 @@ async function controlledHook(
       );
       const child = spawn(
         process.execPath,
-        [script, action, configFile, String(process.pid), ...(slot ? [slot] : []), ...(selection ? [selection] : [])],
+        [
+          script,
+          action,
+          configFile,
+          String(process.pid),
+          ...(slot ? [slot] : []),
+          ...(selection ? [selection] : []),
+        ],
         { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
       );
       child.stdout.setEncoding("utf8");
@@ -1499,7 +1506,17 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
     const release = lock(path.join(home, "run.lock"));
     try {
       const state = readState(path.join(home, "state.json"));
-      console.log(JSON.stringify(await controlledHook(action, configFile, state, nextPublicationSlot(new Date()), sourceRemId)));
+      console.log(
+        JSON.stringify(
+          await controlledHook(
+            action,
+            configFile,
+            state,
+            nextPublicationSlot(new Date()),
+            sourceRemId,
+          ),
+        ),
+      );
     } finally {
       release();
     }
