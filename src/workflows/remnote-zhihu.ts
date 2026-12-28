@@ -530,6 +530,13 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
           n.media ?? [],
           ...(aiGeneratedTagRemId ? [!n.nestedDocumentRef && hasTag(n, aiGeneratedTagRemId)] : []),
           ...(n.richText && index > 0 && !n.nestedDocumentRef ? [n.richText] : []),
+          ...(index === 0 && n.richText?.some((run) => "remLinkTargetId" in run)
+            ? [
+                n.richText
+                  .filter((run) => "remLinkTargetId" in run)
+                  .map((run) => [run.text, run.remLinkTargetId]),
+              ]
+            : []),
           ...(n.nestedDocumentRef ? ["nested-document"] : []),
           ...(n.writingLabel ? [["writing-label", n.writingLabel]] : []),
           ...(n.publicationDraft ? [true] : []),
