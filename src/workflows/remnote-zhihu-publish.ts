@@ -26,7 +26,7 @@ export interface PreparedPublicationResult {
   blockingIssues?: string[];
 }
 
-/** Read-only reconciliation of a durable submission ID; never submits a publication. */
+/** Reconcile a durable ID and its author settings. Never resubmit the article. */
 export async function recoverPreparedPublications(options: {
   publisher: ArticlePublisher;
   accountId: string;
@@ -51,6 +51,10 @@ export async function recoverPreparedPublications(options: {
         actual.url !== `https://zhuanlan.zhihu.com/p/${receipt.articleId}`
       )
         throw new Error("published article readback mismatch");
+      // Fresh drafts can inherit the platform's review-only default. Check
+      // the frozen body first, and keep the submission fence if setting or
+      // reading back the permission fails.
+      await options.publisher.ensurePublicationPermission?.(actual.id, receipt);
       receipt.url = actual.url;
       if (actual.publishedEpoch) receipt.publishedEpoch = actual.publishedEpoch;
       receipt.stage = "verified";
