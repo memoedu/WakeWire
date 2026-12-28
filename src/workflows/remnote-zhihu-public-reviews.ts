@@ -129,6 +129,28 @@ function jsonFiles(directory: string, accepts: RegExp) {
   }
 }
 
+function reviewJobs(home: string) {
+  const directory = path.join(home, "public-reviews");
+  return jsonFiles(directory, versionPattern)
+    .map((file) => readOptional<Job>(path.join(directory, file)))
+    .filter((row) => row !== undefined);
+}
+
+function hasApprovedArticles(jobs: Job[]) {
+  return jobs.some((job) => job.kind !== "digest" && job.status === "approved");
+}
+
+// Called by the draft-only scheduler under run.lock. Reuse the existing
+// workbench refresh request so a scan cannot rewrite an approved batch.
+export function deferScheduledAudit(home: string, save: Options["save"]) {
+  const file = path.join(home, "public-review-refresh.json");
+  const status = readOptional<Refresh>(file)?.status;
+  if (status === "queued" || status === "running") return true;
+  if (!hasApprovedArticles(reviewJobs(home))) return false;
+  save(file, { status: "queued", requestedAt: new Date().toISOString() });
+  return true;
+}
+
 export function publicReviews(options: Options) {
   const jobsDir = path.join(options.home, "public-reviews");
   const digestsDir = path.join(options.home, "digests");
@@ -143,9 +165,7 @@ export function publicReviews(options: Options) {
     const digests = jsonFiles(digestsDir, dayPattern)
       .map((file) => readOptional<DigestRecord>(path.join(digestsDir, file)))
       .filter((row) => row?.account === options.accountId);
-    const jobs = jsonFiles(jobsDir, versionPattern)
-      .map((file) => readOptional<Job>(path.join(jobsDir, file)))
-      .filter((row) => row !== undefined);
+    const jobs = reviewJobs(options.home);
     const pending: Review[] = [];
     if (options.articles)
       for (const draft of state.drafts ?? []) {
@@ -416,10 +436,29 @@ export function publicReviews(options: Options) {
     if (!options.articles) throw Error("article queue paused");
     const previous = readRefresh();
     if (previous?.status === "queued") return list();
-    if (snapshot().jobs.some((job) => job.kind !== "digest" && job.status === "approved"))
-      return null;
+    if (hasApprovedArticles(snapshot().jobs)) return null;
     options.save(refreshFile, { status: "queued", requestedAt: new Date().toISOString() });
     return list();
+  }
+
+  // The Bridge may exit after the author readback but before saving the queue
+  // outcome. Only the locked worker may settle the exact version. Never submit
+  // again or infer success from a draft disappearing.
+  function workerSnapshot() {
+    const current = snapshot();
+    for (const job of current.jobs) {
+      if (job.status !== "uncertain" && job.status !== "submitting") continue;
+      if (job.kind === "digest" || !published(job, current)) continue;
+      if (job.kind === "article") {
+        const draft = current.state.drafts?.find(
+          (d) => d.draftId === job.draftId && d.source.remId === job.target,
+        );
+        if (!draft || articleReviewVersion(options.accountId, draft) !== job.revision) continue;
+      } else if (current.revisions[job.target]?.previewId !== job.draftId) continue;
+      job.status = "public";
+      save(job);
+    }
+    return current;
   }
 
   async function tick() {
@@ -442,7 +481,7 @@ export function publicReviews(options: Options) {
           stopped = (error as NodeJS.ErrnoException).code === "ESRCH";
         }
       }
-      const current = snapshot();
+      const current = workerSnapshot();
       if (
         !stopped ||
         refresh.resumed ||
@@ -464,7 +503,7 @@ export function publicReviews(options: Options) {
       }
       refresh = { ...refresh, status: "queued", resumed: true };
     }
-    if (refresh?.status === "queued") {
+    if (refresh?.status === "queued" && !hasApprovedArticles(reviewJobs(options.home))) {
       if (!options.articles) {
         options.save(refreshFile, {
           ...refresh,
@@ -492,7 +531,7 @@ export function publicReviews(options: Options) {
       }
       return;
     }
-    const current = snapshot();
+    const current = workerSnapshot();
     const enabled = {
       article: options.articles,
       revision: options.revisions,

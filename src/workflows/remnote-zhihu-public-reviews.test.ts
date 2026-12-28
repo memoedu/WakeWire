@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ArticleDraft, ArticleReceipt, ArticleState } from "./remnote-zhihu.js";
-import { publicReviews } from "./remnote-zhihu-public-reviews.js";
+import { deferScheduledAudit, publicReviews } from "./remnote-zhihu-public-reviews.js";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -100,6 +100,64 @@ it("shows a safe publication blocker, permits a reviewed retry and hides the sup
   await f.queue.processApproved();
   expect(f.queue.list().history[0]?.status).toBe("public");
   expect(f.execute).toHaveBeenCalledTimes(2);
+});
+
+it("settles an interrupted publication from a matching readback only under the worker lock", async () => {
+  const f = fixture();
+  const revision = f.version();
+  f.queue.approve(revision);
+  await f.queue.processApproved();
+  const filename = path.join(f.home, "public-reviews", `${revision}.json`);
+  const job = () => JSON.parse(fs.readFileSync(filename, "utf8"));
+  expect(job().status).toBe("uncertain");
+  f.state.receipts.push(f.receipt("published"));
+  await f.queue.processApproved();
+  expect(job().status).toBe("uncertain");
+  f.state.receipts[0] = f.receipt("archived");
+  const html = f.draft.html;
+  f.draft.html = "<p>Other version</p>";
+  await f.queue.processApproved();
+  expect(job().status).toBe("uncertain");
+  f.draft.html = html;
+  expect(f.queue.list().history[0]?.status).toBe("public");
+  expect(job().status).toBe("uncertain");
+  await f.queue.processApproved();
+  expect(job().status).toBe("public");
+  expect(f.execute).toHaveBeenCalledTimes(1);
+});
+
+it("requires the same revision preview and a completed edit before settling a lost response", async () => {
+  const f = fixture();
+  const sync = path.join(f.home, "sync-state.json");
+  const record = {
+    articleId: "33",
+    previewId: "44",
+    prepared: { title: "Revision" },
+    stage: "approved",
+    version: "b".repeat(64),
+  };
+  const write = () => f.write(sync, { revisions: { "33": record } });
+  write();
+  f.state.receipts.push({ ...f.receipt("archived"), articleId: "33" });
+  const revision = f.version();
+  f.queue.approve(revision);
+  await f.queue.tick();
+  const filename = path.join(f.home, "public-reviews", `${revision}.json`);
+  const status = () => JSON.parse(fs.readFileSync(filename, "utf8")).status;
+  record.stage = "published";
+  write();
+  await f.queue.tick();
+  expect(status()).toBe("uncertain");
+  record.stage = "completed";
+  record.previewId = "45";
+  write();
+  await f.queue.tick();
+  expect(status()).toBe("uncertain");
+  record.previewId = "44";
+  write();
+  await f.queue.tick();
+  expect(status()).toBe("public");
+  expect(f.execute).toHaveBeenCalledTimes(1);
 });
 
 it("only advances a batch after a confirmed publication and never replays an uncertain attempt", async () => {
@@ -325,6 +383,29 @@ it("queues a draft-only refresh, replaces the version, and rejects old approval"
   expect(f.execute).not.toHaveBeenCalled();
   await f.queue.tick();
   expect(f.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("coalesces scheduled audits after a workbench batch without modifying the approved draft", async () => {
+  const f = fixture();
+  expect(deferScheduledAudit(f.home, f.write)).toBe(false);
+  f.queue.approve(f.version());
+  expect(f.queue.requestRefresh()).toBeNull();
+  expect(deferScheduledAudit(f.home, f.write)).toBe(true);
+  const request = f.queue.list().refresh;
+  expect(request?.status).toBe("queued");
+  expect(deferScheduledAudit(f.home, f.write)).toBe(true);
+  expect(f.queue.list().refresh).toEqual(request);
+  expect(f.execute).not.toHaveBeenCalled();
+  f.execute.mockImplementationOnce(async () => {
+    f.state.receipts.push(f.receipt("verified"));
+  });
+  await f.queue.tick();
+  expect(f.execute).toHaveBeenCalledTimes(1);
+  expect(f.refresh).not.toHaveBeenCalled();
+  await f.queue.tick();
+  expect(f.refresh).toHaveBeenCalledTimes(1);
+  expect(f.queue.list().refresh?.status).toBe("completed");
+  expect(deferScheduledAudit(f.home, f.write)).toBe(false);
 });
 
 it("resumes an interrupted audit once only after the worker is gone and all writes are settled", async () => {
