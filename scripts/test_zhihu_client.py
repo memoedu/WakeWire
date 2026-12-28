@@ -811,6 +811,31 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(client._get.call_count, 2)
         client._session.post.assert_not_called()
 
+    def test_slow_visibility_only_rereads_the_original_article(self):
+        client = MagicMock()
+        pending = {"id": "123", "state": "published", "is_visible": False}
+        visible = dict(pending, is_visible=True, content="<p>Now visible</p>")
+        client._get.side_effect = [pending] * 5 + [visible]
+        with patch.object(adapter.time, "sleep") as sleep:
+            self.assertEqual(adapter.read_article(client, "123")["id"], "123")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 2, 2, 4, 8])
+        self.assertEqual(client._get.call_count, 6)
+        for request in client._get.call_args_list:
+            self.assertEqual(request.args, ("https://zhuanlan.zhihu.com/api/articles/123",))
+        client._session.post.assert_not_called()
+        client._session.put.assert_not_called()
+
+    def test_visibility_polling_stops_and_fences_unconfirmed_results(self):
+        client = MagicMock()
+        client._get.return_value = {"state": "published", "content_need_truncated": True}
+        with patch.object(adapter.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "article_not_published"):
+                adapter.read_article(client, "123")
+        self.assertEqual(sum(c.args[0] for c in sleep.call_args_list), 45)
+        self.assertEqual(client._get.call_count, 8)
+        client._session.post.assert_not_called()
+        client._session.put.assert_not_called()
+
     def test_author_editor_boundary_whitespace_is_normalized(self):
         nodes=[{"text":"  Article title  ","depth":0,"richText":[{"text":"  Article title  "}]},{"text":"Body remains complete.","depth":1}]
         self.assertEqual(adapter.prepare(nodes)["title"],"Article title")

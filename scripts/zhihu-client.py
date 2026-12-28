@@ -283,12 +283,15 @@ def accepted_column_ids(article):
 def read_article(client, article_id):
     if not re.fullmatch(r"\d+", article_id):
         raise ValueError("invalid_article_id")
-    for attempt in range(4):
+    # The public view can lag behind the successful author submission by
+    # several tens of seconds. Only repeat GETs against this same article ID.
+    # Total sleep stays below the caller's 90-second deadline.
+    for delay in (0, 2, 2, 2, 4, 8, 12, 15):
+        if delay:
+            time.sleep(delay)
         article = client._get(f"https://zhuanlan.zhihu.com/api/articles/{article_id}")
         if article.get("state") == "published" and article.get("is_visible") is not False and not article.get("content_need_truncated"):
             break
-        if attempt < 3:
-            time.sleep(2)
     if article.get("state") != "published" or article.get("is_visible") is False or article.get("content_need_truncated"):
         raise ValueError("article_not_published")
     html = article.get("content", "")

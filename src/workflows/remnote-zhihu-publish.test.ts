@@ -307,14 +307,39 @@ describe("prepared Zhihu publication without RemNote", () => {
     expect(f.state.drafts?.[0]?.status).toBe("published");
     expect(f.posts()).toBe(1);
   });
+  it("checks repost permission before confirming a new article and recovers without reposting", async () => {
+    const f = await fixture();
+    let attempts = 0;
+    f.publisher.ensurePublicationPermission = async (id, expected, permission = "public") => {
+      expect(id).toBe(f.cloud.id);
+      expect(permission).toBe("public");
+      expect(expected.text).toBe(f.cloud.text);
+      expect(f.state.receipts[0]?.stage).toBe("published");
+      if (++attempts === 1) throw Error("permission_readback_pending");
+    };
+    await expect(publishPreparedArticles(f.options)).rejects.toThrow("permission_readback_pending");
+    expect(f.state.receipts[0]?.stage).toBe("published");
+    expect(f.state.drafts?.[0]?.status).toBe("ready");
+    await recoverPreparedPublications(f.options);
+    expect(f.state.receipts[0]?.stage).toBe("verified");
+    expect(f.state.drafts?.[0]?.status).toBe("published");
+    await recoverPreparedPublications(f.options);
+    expect(attempts).toBe(2);
+    expect(f.posts()).toBe(1);
+  });
   it("does not adopt a mismatching public article or remove its submission fence", async () => {
     const f = await fixture();
     await publishPreparedArticles(f.options);
     const receipt = f.state.receipts[0];
     if (!receipt) throw Error("missing receipt");
     receipt.stage = "published";
+    let permissionWrites = 0;
+    f.publisher.ensurePublicationPermission = async () => {
+      permissionWrites++;
+    };
     f.cloud.text = "An author changed the public article";
     await expect(recoverPreparedPublications(f.options)).rejects.toThrow("readback mismatch");
+    expect(permissionWrites).toBe(0);
     expect(receipt.stage).toBe("published");
     expect(f.posts()).toBe(1);
   });
