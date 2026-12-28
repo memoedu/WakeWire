@@ -42,7 +42,7 @@ import {
   preparedPublicationSummary,
   publishPreparedArticles,
 } from "./remnote-zhihu-publish.js";
-import { hasReferences, projectReferences } from "./remnote-zhihu-references.js";
+import { hasReferences, type Publication, projectReferences } from "./remnote-zhihu-references.js";
 import { articleFeedback, auditArticles, reviewIssue } from "./remnote-zhihu-review.js";
 
 const WorkerSsh = z
@@ -73,6 +73,14 @@ const Config = z
       .optional(),
     knowledgeBaseId: z.string().min(1).optional(),
     mcpUrl: z.url(),
+    publishing: z
+      .object({
+        module: z.string().refine(path.isAbsolute),
+        active: z.string().refine(path.isAbsolute),
+        origin: z.url(),
+      })
+      .strict()
+      .optional(),
     python: z.string().min(1),
     cookieSnapshot: z.string().min(1),
     accountId: z.string().min(1),
@@ -232,6 +240,24 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  async referenceTitle(
+    id: string,
+    readTitle: (
+      call: (name: string, args: Record<string, unknown>) => Promise<unknown>,
+      id: string,
+    ) => Promise<string>,
+  ) {
+    return readTitle((name, args) => {
+      if (
+        name !== "remnote_read_note" ||
+        args.remId !== id ||
+        args.depth !== 0 ||
+        args.contentMode !== "none"
+      )
+        throw Error("invalid_reference_read");
+      return this.call(name, args);
+    }, id);
+  }
   writingPalette?: ReadonlyMap<string, string> | undefined;
   automaticDraftTime?: DraftTimeConfig | undefined;
   sharedPublishedTagRemId?: string | undefined;
@@ -714,6 +740,10 @@ export class ZhihuPublisher implements ArticlePublisher {
   }
   projectionPolicyVersion(): string {
     const hash = createHash("sha256");
+    if (this.config.publishing)
+      hash
+        .update(this.config.publishing.origin)
+        .update(fs.readFileSync(this.config.publishing.module));
     hash.update(
       JSON.stringify({
         unified: this.config.unified && {
@@ -883,6 +913,39 @@ export class ZhihuPublisher implements ArticlePublisher {
       .parse(await this.call("managed-columns"));
   }
   referenceState?: ArticleState;
+  referenceReader?: ArticleRemNoteMcp;
+  private async project(nodes: ArticleNode[]) {
+    const settings = this.config.publishing;
+    let temporary: ArticleRemNoteMcp | undefined;
+    try {
+      let publication: Publication | undefined;
+      if (settings && hasReferences(nodes)) {
+        const engine = await import(pathToFileURL(settings.module).href);
+        publication = engine.publication({
+          platform: "zhihu",
+          blog: engine.verifiedBlog(settings),
+          readTitle: async (id: string) => {
+            if (this.referenceReader)
+              return this.referenceReader.referenceTitle(id, engine.titleOnly);
+            if (!temporary) {
+              temporary = new ArticleRemNoteMcp();
+              await temporary.connect(this.config.mcpUrl, this.config.knowledgeBaseId);
+            }
+            return temporary.referenceTitle(id, engine.titleOnly);
+          },
+        });
+      }
+      return await projectReferences(
+        nodes,
+        this.referenceState,
+        this.config.accountId,
+        (id) => this.syncModel("read-article", { id }),
+        publication,
+      );
+    } finally {
+      await temporary?.close();
+    }
+  }
   async prepare(
     nodes: ArticleNode[],
     firstPublishedAt?: string,
@@ -900,12 +963,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     tableOfContents?: boolean;
     mentionBindings?: MentionBinding[];
   }> {
-    const projection = await projectReferences(
-      nodes,
-      this.referenceState,
-      this.config.accountId,
-      (id) => this.syncModel("read-article", { id }),
-    );
+    const projection = await this.project(nodes);
     const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
       nodes: projection.nodes,
       ...(draftCompletedOn && this.config.unified && !legacyFooter ? { draftCompletedOn } : {}),
@@ -1475,6 +1533,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
           ? "cache"
           : "upload";
     const publisher = new ZhihuPublisher(config, diagramMode);
+    if (remnoteConnected) publisher.referenceReader = remnote;
     if (activeState) publisher.referenceState = activeState;
     else if (action === "preview")
       publisher.referenceState = readState(path.join(home, "state.json"));

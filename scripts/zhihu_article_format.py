@@ -604,7 +604,10 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
                 result.append(("" if headings else "<ul>") + render_level(node["children"]) + ("" if headings else "</ul>"))
                 continue
             body = native_html(node["native"], node["refs"]) if node["native"] is not None else inline_or_blocks(node["text"])
-            card = standalone_card(body) if not node["hierarchy_link"] and not node["children"] and "\n" not in node["text"] and "\r" not in node["text"] else None
+            # An authored alias or a quoted Rem title stays in the sentence even
+            # when it is the only run. A preview card would replace its label.
+            reference = any(run.get("referenceLink") for run in node["native"] or [])
+            card = standalone_card(body) if not reference and not node["hierarchy_link"] and not node["children"] and "\n" not in node["text"] and "\r" not in node["text"] else None
             if card:
                 flush()
                 result.append('<div data-outline-atomic="1">' + ("<p>" + badge + "</p>" if badge else "") + card + '</div>')

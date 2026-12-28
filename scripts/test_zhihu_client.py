@@ -417,9 +417,20 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn('data-outline-card', html)
 
     def test_private_note_url_cannot_reach_zhihu(self):
+        adapter.validate_links('<a href="https://www.remnote.com/pricing">Pricing</a>')
+        adapter.validate_links('<a href="https://help.remnote.com/en/articles/12">Help</a>')
         for host in ('www.remnote.com','remnote.io'):
             with self.assertRaisesRegex(ValueError,'link_unsupported'):
                 adapter.validate_links(f'<p><a href="https://{host}/a/hidden">title</a></p>')
+
+    def test_rem_alias_does_not_turn_into_a_link_card(self):
+        result = adapter.prepare([{"text": "Title", "depth": 0},
+            {"text": "This is a paragraph with sufficient context for the citation below.", "depth": 1},
+            {"text": "alias", "depth": 1, "richText": [{"type": "link", "referenceLink": True,
+             "url": "https://example.org/blog/unpublished?target=x&title=One#node-unpublished",
+             "children": [{"text": "alias"}]}]}])
+        self.assertIn('>alias</a>', result["html"])
+        self.assertNotIn('link-card', result["html"])
 
     def test_native_rich_reference_preserves_label_bold_and_ordinary_native_link(self):
         link = {"type": "link", "url": "https://example.org/reference", "children": [{"text": "Reference title", "bold": True}]}
