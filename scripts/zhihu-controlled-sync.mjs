@@ -64,7 +64,7 @@ export async function auditControlled(o){
   let title=item.source.nodes[0].text;
   // If an individual item stalls, begin the next audit with its successor.
   // Existing operation and revision recovery fences still guard this item.
-  sync.auditCursor=item.id;o.saveSync();
+  sync.auditCursor=item.id;sync.auditWorkerPid=process.pid;o.saveSync();
   try{
    if(sync.operations[item.id])throw Error('sync_pending_operation_requires_review');
    const pending=sync.revisions[item.id];
@@ -334,7 +334,7 @@ export async function auditControlled(o){
    o.saveState();o.progress?.();
   }
  }
- delete sync.auditCursor;o.saveSync();
+ delete sync.auditCursor;delete sync.auditWorkerPid;o.saveSync();
  state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:reports,issues:reports.filter(r=>r.issues.length).length};
  o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
 }

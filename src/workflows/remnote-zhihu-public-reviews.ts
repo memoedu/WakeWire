@@ -15,7 +15,24 @@ type Review = {
   executorVersion?: string;
   waitingReason?: string;
 };
-type Job = Review & { status: Status; approvedAt: string };
+const problems = {
+  tags: "标签配置与发布器不兼容，未提交",
+  version: "审核版本已变化，请刷新后重新核对",
+  account: "请核对知乎登录账号与专栏权限",
+  verify: "提交结果待核对，请勿重复提交",
+  prepare: "发布前核验失败，未提交",
+} as const;
+type Job = Review & { status: Status; approvedAt: string; problem?: keyof typeof problems };
+
+// Persist a closed set of diagnostics. SDK failures can contain source content.
+function failureKind(error: unknown): keyof typeof problems {
+  const message = error instanceof Error ? error.message : "";
+  if (/writing tag|writing label|ai-todo|callout|static_tags/iu.test(message)) return "tags";
+  if (/LoginError|cookie_snapshot|account|column|permission/iu.test(message)) return "account";
+  if (/review_version|reference_changed|snapshot|cloud draft changed|sync_revision/iu.test(message))
+    return "version";
+  return "prepare";
+}
 type RevisionRecord = {
   articleId: string;
   previewId: string;
@@ -45,6 +62,7 @@ type RefreshResult = {
 };
 type Refresh = {
   status: "queued" | "running" | "completed" | "failed";
+  resumed?: true;
   requestedAt: string;
   finishedAt?: string;
   result?: RefreshResult;
@@ -247,15 +265,40 @@ export function publicReviews(options: Options) {
     });
     const refresh = readRefresh();
     const refreshing = refresh?.status === "queued" || refresh?.status === "running";
-    const history = current.jobs.map((job) => {
-      const url = published(job, current);
-      const status = url
-        ? "public"
-        : job.status === "submitting" && !fs.existsSync(path.join(options.home, "run.lock"))
-          ? "uncertain"
-          : job.status;
-      return { at: job.approvedAt, row: { ...item(job), status, ...(url ? { url } : {}) } };
-    });
+    const history = current.jobs
+      .filter(
+        (job) =>
+          job.status !== "blocked" ||
+          !current.jobs.some(
+            (next) =>
+              next.kind === job.kind &&
+              next.target === job.target &&
+              next.approvedAt > job.approvedAt,
+          ),
+      )
+      .map((job) => {
+        const url = published(job, current);
+        const status = url
+          ? "public"
+          : job.status === "submitting" && !fs.existsSync(path.join(options.home, "run.lock"))
+            ? "uncertain"
+            : job.status;
+        const reason =
+          status === "uncertain"
+            ? problems.verify
+            : status === "blocked" && job.problem && Object.hasOwn(problems, job.problem)
+              ? problems[job.problem]
+              : undefined;
+        return {
+          at: job.approvedAt,
+          row: {
+            ...item(job),
+            status,
+            ...(url ? { url } : {}),
+            ...(reason ? { reason, series: `${label[job.kind]} · ${reason}` } : {}),
+          },
+        };
+      });
     for (const row of current.digests) {
       if (
         row?.publicationMode !== "automatic" ||
@@ -380,14 +423,46 @@ export function publicReviews(options: Options) {
   }
 
   async function tick() {
-    const refresh = readRefresh();
+    let refresh = readRefresh();
     if (refresh?.status === "running") {
-      // Acquiring the shared lock after an interrupted audit allows recovery to be reported.
-      options.save(refreshFile, {
-        ...refresh,
-        status: "failed",
-        finishedAt: new Date().toISOString(),
-      });
+      // We own the lock, but a previous Bridge's child may still be finishing.
+      // Resume only a checkpointed audit, never a pending write or publication.
+      const checkpoint = readOptional<{
+        auditCursor?: string;
+        auditWorkerPid?: number;
+        operations?: Record<string, unknown>;
+      }>(path.join(options.home, "sync-state.json"));
+      const pid = checkpoint?.auditWorkerPid;
+      let stopped = false;
+      if (pid && Number.isSafeInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          return;
+        } catch (error) {
+          stopped = (error as NodeJS.ErrnoException).code === "ESRCH";
+        }
+      }
+      const current = snapshot();
+      if (
+        !stopped ||
+        refresh.resumed ||
+        !checkpoint?.auditCursor ||
+        Object.keys(checkpoint.operations ?? {}).length ||
+        Object.values(current.revisions).some((r) =>
+          ["creating", "writing", "submitting", "published"].includes(r.stage),
+        ) ||
+        current.jobs.some((j) => ["approved", "submitting", "uncertain"].includes(j.status)) ||
+        current.state.receipts.some((r) => ["submitting", "published"].includes(r.stage)) ||
+        current.state.drafts?.some((d) => d.status === "creating")
+      ) {
+        options.save(refreshFile, {
+          ...refresh,
+          status: "failed",
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      refresh = { ...refresh, status: "queued", resumed: true };
     }
     if (refresh?.status === "queued") {
       if (!options.articles) {
@@ -430,7 +505,7 @@ export function publicReviews(options: Options) {
     if (
       !current.pending.some((review) => review.revision === job.revision && !review.waitingReason)
     ) {
-      save({ ...job, status: "blocked" });
+      save({ ...job, status: "blocked", problem: "version" });
       return;
     }
     save({ ...job, status: "submitting" });
@@ -455,13 +530,21 @@ export function publicReviews(options: Options) {
             : ["submitting", "published", "completed"].includes(
                 actual.revisions[job.target]?.stage ?? "",
               );
-      save({
-        ...job,
-        status: published(job, actual) ? "public" : hasIntent ? "uncertain" : "blocked",
-      });
+      const status = published(job, actual) ? "public" : hasIntent ? "uncertain" : "blocked";
+      save({ ...job, status, ...(status === "blocked" ? { problem: failureKind(error) } : {}) });
       throw error;
     }
-    save({ ...job, status: published(job, snapshot()) ? "public" : "uncertain" });
+    const confirmed = Boolean(published(job, snapshot()));
+    save({ ...job, status: confirmed ? "public" : "uncertain" });
+    return confirmed && job.kind !== "digest";
   }
-  return { list, approve, approveMany, requestRefresh, tick };
+  async function processApproved() {
+    // Bound time holding the shared lock. Each tick reopens the ledger and rechecks
+    // its exact version. A failed, stale or uncertain result ends this pass.
+    const until = Date.now() + 45000;
+    for (let count = 0; count < 3; count++) {
+      if (!(await tick()) || Date.now() >= until) break;
+    }
+  }
+  return { list, approve, approveMany, requestRefresh, tick, processApproved };
 }
