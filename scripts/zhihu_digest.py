@@ -39,6 +39,74 @@ def publication_day(receipt):
     return datetime.fromtimestamp(epoch, SHANGHAI).date()
 
 
+def activity_day(epoch):
+    return datetime.fromtimestamp(epoch, SHANGHAI).date()
+
+
+def activity_epoch(value):
+    require(isinstance(value, str), "revision_date_unknown")
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("digest_revision_date_unknown") from error
+    require(stamp.tzinfo is not None and stamp.timestamp() > 0, "revision_date_unknown")
+    return int(stamp.timestamp())
+
+
+def revision_activity(home, sync):
+    """Verified publication events survive later reviews of the same article."""
+    completed = {row.get("submittedSlot"): row for row in sync.get("revisions", {}).values()
+                 if row.get("stage") == "completed" and row.get("submittedSlot")}
+    public_jobs = {}
+    for file in (home / "public-reviews").glob("*.json"):
+        if not re.fullmatch(r"[a-f0-9]{64}", file.stem):
+            continue
+        job = json.loads(file.read_text(encoding="utf8"))
+        version = job.get("executorVersion")
+        if (job.get("kind") == "revision" and job.get("status") == "public"
+                and isinstance(version, str) and re.fullmatch(r"[a-f0-9]{64}", version)):
+            public_jobs["manual:" + version] = numeric(job["target"])
+
+    events = {}
+    for slot, submission in sync.get("updatedSlots", {}).items():
+        article_id = submission.get("articleId")
+        verified_at = submission.get("verifiedAt")
+        revision = completed.get(slot)
+        if not verified_at and revision and revision.get("articleId") == article_id:
+            verified_at = revision.get("updatedAt")
+        if not verified_at and slot in public_jobs and public_jobs[slot] == article_id:
+            # Older workbench jobs retain a confirmed outcome and its exact
+            # submission time, even after a later revision replaced the row.
+            verified_at = submission.get("at")
+        if not verified_at:
+            continue
+        epoch = submission.get("updatedEpoch")
+        if type(epoch) is not int or epoch <= 0:
+            epoch = activity_epoch(verified_at)
+        created = submission.get("createdEpoch")
+        if created is None and revision and revision.get("articleId") == article_id:
+            created = (revision.get("expectedPublic") or {}).get("created")
+        events[slot] = (epoch, numeric(article_id), created)
+    for article_id, row in sync.get("revisions", {}).items():
+        if row.get("stage") == "completed" and row.get("submittedSlot") not in events:
+            require(row.get("articleId") == article_id, "revision_identity")
+            events[row.get("submittedSlot") or "legacy:" + article_id] = (
+                activity_epoch(row.get("updatedAt")), numeric(article_id), (row.get("expectedPublic") or {}).get("created"))
+    return sorted((event for event in events.values() if event[1] not in sync.get("retiredArticles", {})),
+                  key=lambda event: (event[0], event[1]))
+
+
+def publication(client, article_id, account, created=None):
+    article = client._get("https://zhuanlan.zhihu.com/api/articles/" + article_id)
+    require(str(article["id"]) == article_id and article["author"]["id"] == account
+            and article.get("state") == "published" and article.get("is_visible") is True
+            and not article.get("content_need_truncated") and (created is None or article.get("created") == created),
+            "public_article_not_confirmed")
+    title = article["title"].strip()
+    require(title and not re.search(r"[\r\n]", title), "invalid_title")
+    return title
+
+
 def collect(client, receipts, day, account):
     articles = {}
     for receipt in receipts:
@@ -51,24 +119,52 @@ def collect(client, receipts, day, account):
         if article_id in articles:
             require(articles[article_id][0] == epoch, "conflicting_receipts")
             continue
-        article = client._get("https://zhuanlan.zhihu.com/api/articles/" + article_id)
-        require(str(article["id"]) == article_id and article["author"]["id"] == account
-                and article.get("state") == "published" and article.get("is_visible") is True
-                and not article.get("content_need_truncated") and article.get("created") == epoch,
-                "public_article_not_confirmed")
-        title = article["title"].strip()
-        require(title and not re.search(r"[\r\n]", title), "invalid_title")
-        articles[article_id] = (epoch, title, url)
+        articles[article_id] = (epoch, publication(client, article_id, account, epoch), url)
     return sorted(articles.values())
 
 
-def render(day, items):
+def collect_revisions(client, receipts, sync, events, day, account):
+    by_id = {receipt.get("articleId"): receipt for receipt in receipts}
+    articles = {}
+    for epoch, article_id, created in events:
+        if activity_day(epoch) != day or article_id in articles:
+            continue
+        receipt = by_id.get(article_id)
+        url = "https://zhuanlan.zhihu.com/p/" + article_id
+        require(receipt and receipt["stage"] in ("verified", "archived") and receipt.get("url") == url,
+                "revision_receipt_unconfirmed")
+        baseline = sync.get("articles", {}).get(article_id, {}).get("publishedSnapshot") or {}
+        if created is None:
+            created = receipt.get("publishedEpoch") or baseline.get("created")
+        articles[article_id] = (epoch, publication(client, article_id, account, created), url)
+    return sorted(articles.values())
+
+
+def load_sync(home):
+    file = home / "sync-state.json"
+    return json.loads(file.read_text(encoding="utf8")) if file.exists() else {}
+
+
+def render(day, items, revisions=(), layout_version=2):
     title = f"{day.month} 月 {day.day} 日｜今日写作更新"
-    rows = [f"今天新发布了 {len(items)} 篇文章。"]
-    for i, (_, name, url) in enumerate(items, 1):
-        rows.append(f'{i}. 《{escape(name)}》 <a href="{url}">{url}</a>')
+    if layout_version == 1:
+        rows = [f"今天新发布了 {len(items)} 篇文章。"]
+        for i, (_, name, url) in enumerate(items, 1):
+            rows.append(f'{i}. 《{escape(name)}》 <a href="{url}">{url}</a>')
+    else:
+        require(layout_version == 2, "layout_version")
+        rows = []
+        for section, (heading, articles) in enumerate((("今天新发布的文章", items), ("今天修订的文章", revisions)), 1):
+            rows.append(f"{section}. {heading}")
+            rows.extend(f'　　{section}.{index} 《<a href="{url}">{escape(name)}</a>》'
+                        for index, (_, name, url) in enumerate(articles, 1))
+            if not articles:
+                rows.append("　　无")
     html = "<p>" + "</p><p>".join(rows) + "</p>"
-    return {"title": title, "html": html, "text": normalize(html), "format": format_structure(html)}
+    result = {"title": title, "html": html, "text": normalize(html), "format": format_structure(html)}
+    if layout_version == 2:
+        result["layoutVersion"] = layout_version
+    return result
 
 
 def matches(cloud, expected):
@@ -133,11 +229,13 @@ def run_digest_day(client, adapter, request):
         atomic(file, record)
         return {"day": key, "status": "published", "url": record["url"]}
     require(mode != "verify-digest", "nothing_to_verify")
+    sync = load_sync(home)
     items = collect(client, state["receipts"], day, account)
-    if not items:
+    revisions = collect_revisions(client, state["receipts"], sync, revision_activity(home, sync), day, account)
+    if not items and not revisions:
         require(not record and mode == "digest", "empty_or_changed")
         return {"day": key, "status": "empty"}
-    prepared = render(day, items)
+    prepared = render(day, items, revisions)
     if not record:
         require(mode == "digest", "review_required")
         file.parent.mkdir(mode=0o700, exist_ok=True)
@@ -200,6 +298,8 @@ def run_digest(client, adapter, request):
     now = datetime.now(SHANGHAI)
     day = now.date() - timedelta(days=1) if now.hour == 0 else now.date()
     receipts = json.loads((home / "state.json").read_text(encoding="utf8"))["receipts"]
+    sync = load_sync(home)
+    events = revision_activity(home, sync)
     history = []
     days = {file.stem for file in (home / "digests").glob("????-??-??.json")}
     if request.get("autoPublishFrom"):
@@ -208,6 +308,8 @@ def run_digest(client, adapter, request):
         # its review record was never created.
         days.update(published.isoformat() for receipt in receipts
                     if (published := publication_day(receipt)) and start <= published < day)
+        days.update(revised.isoformat() for epoch, _, _ in events
+                    if start <= (revised := activity_day(epoch)) < day)
     for key in sorted(days):
         try:
             old_day = date.fromisoformat(key)
@@ -219,7 +321,9 @@ def run_digest(client, adapter, request):
             record = json.loads(file.read_text(encoding="utf8"))
             if result["status"] == "published":
                 items = collect(client, receipts, old_day, request["expectedAccountId"])
-                desired = render(old_day, items)
+                layout = record.get("layoutVersion", 1)
+                revisions = collect_revisions(client, receipts, sync, events, old_day, request["expectedAccountId"]) if layout == 2 else ()
+                desired = render(old_day, items, revisions, layout)
                 # The configured client has creation and verification but no
                 # verified edit operation for an existing published pin.
                 if not matches(desired, record):
