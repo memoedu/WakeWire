@@ -86,7 +86,7 @@ def article_plan(source,article,split=body):
         raise ValueError('sync_reference_requires_review')
     return {**plan,'tagTrigger':source.get('tagTrigger',False),'articleId':str(article['id']),'publicationFooter':footer}
 
-def main(request):
+def _main(request):
     action=request['action']
     expected=request.get('draftCompletedOn')
     baseline = request.get('baselineSource') or request.get('baseline') or request.get('before') or request.get('source') or {}
@@ -201,6 +201,14 @@ def main(request):
             if str(article.get('id'))!=article_id or article.get('author',{}).get('id')!=cfg['accountId'] or article.get('state')!='draft':raise ValueError('sync_draft_identity_changed')
             return article
     raise ValueError('sync_unknown_action')
+
+def main(request):
+    engine=request.get('illustrationEngine')
+    if engine:
+        sys.path.insert(0,str(Path(engine).parent))
+        from illustration_native import sync_action
+        return sync_action(request,_main,adapter)
+    return _main(request)
 
 if __name__=='__main__':
     try:print(json.dumps({'ok':True,'data':main(json.load(sys.stdin))},ensure_ascii=True))
