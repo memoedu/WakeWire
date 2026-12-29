@@ -27,6 +27,7 @@ import {
   type MentionBinding,
   nextPublicationSlot,
   publicationSlot,
+  readTagContent,
   resolveArticleColumns,
   reviewSlot,
   type SeriesStats,
@@ -115,6 +116,8 @@ const Config = z
       .string()
       .regex(/^[A-Za-z0-9_-]+$/u)
       .optional(),
+    declarationTagRemIds: ColumnIds.min(1).optional(),
+    editableTagContent: z.boolean().optional(),
     writingTags: z
       .object({
         catalog: z.string().refine(path.isAbsolute),
@@ -181,6 +184,11 @@ const Config = z
   })
   .refine(
     (config) =>
+      (!config.declarationTagRemIds && !config.editableTagContent) || !!config.knowledgeBaseId,
+    "editable tag content requires a bound knowledge base",
+  )
+  .refine(
+    (config) =>
       !config.unified ||
       Boolean(
         config.columnRouting === "tags" &&
@@ -245,6 +253,8 @@ export function writingPalette(config: Config) {
 
 /** Install the same writing projection on every workflow reader, including the controlled sync child. */
 export async function configureWritingReader(reader: ArticleReader, config: Config) {
+  reader.declarationTagRemIds = config.declarationTagRemIds;
+  reader.editableTagContent = config.editableTagContent;
   reader.writingPalette = writingPalette(config);
   const label = pendingFormulas.get(config);
   if (!config.publishing || !label) return;
@@ -281,6 +291,8 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  declarationTagRemIds?: string[] | undefined;
+  editableTagContent?: boolean | undefined;
   async referenceTitle(
     id: string,
     readTitle: (
@@ -378,6 +390,8 @@ export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
     if (tagIds.size > 1) throw Error("ambiguous 知乎专栏 tag");
     const tagId = [...tagIds][0];
     if (tagId) {
+      if (this.editableTagContent && (await readTagContent(this, tagId)) !== "column")
+        throw Error("sync_tag_content_invalid");
       const cursors = new Set<string>();
       const seen = new Set<string>();
       let cursor: string | undefined;
@@ -795,6 +809,8 @@ export class ZhihuPublisher implements ArticlePublisher {
         },
         automaticDraftTime: this.config.automaticDraftTime,
         aiGeneratedTagRemId: this.config.aiGeneratedTagRemId,
+        declarationTagRemIds: this.config.declarationTagRemIds,
+        editableTagContent: this.config.editableTagContent,
         writingPalette: Array.from(writingPalette(this.config) ?? []),
         pendingWritingLabel: pendingFormulas.get(this.config),
         mentionBindings: this.config.mentionBindings,
@@ -1009,6 +1025,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     html: string;
     text: string;
     format: string;
+    bodyText?: string;
     hierarchyMode?: string;
     referenceVersion?: string;
     blogFooter?: BlogFooter | undefined;
@@ -1019,6 +1036,7 @@ export class ZhihuPublisher implements ArticlePublisher {
     const projection = await this.project(nodes);
     const result = await this.call<Awaited<ReturnType<ArticlePublisher["prepare"]>>>("prepare", {
       nodes: projection.nodes,
+      declaration: nodes[0]?.declaration?.text,
       blogFooter: projection.blogFooter,
       ...(draftCompletedOn && this.config.unified && !legacyFooter ? { draftCompletedOn } : {}),
       ...(firstPublishedAt && (!this.config.unified || legacyFooter) ? { firstPublishedAt } : {}),

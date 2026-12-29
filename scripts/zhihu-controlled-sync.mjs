@@ -34,8 +34,9 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion),...(r.projectionPolicyVersion?[r.projectionPolicyVersion]:[]),...(r.legacyFooter?['legacy-footer']:[])])).digest('hex');
 }
 export async function auditControlled(o){
- const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker,refreshFrozenWritingLabels}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,refreshSourceTagContent,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker,refreshFrozenWritingLabels}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
+ delete o.propertyTagValues;
  const projectionPolicyVersion=publisher.projectionPolicyVersion?.();
  sync.revisions??={};sync.operations??={};sync.articles??={};sync.drafts??={};
  const reports=[],propertyIssues=new Map();
@@ -166,6 +167,7 @@ export async function auditControlled(o){
    const draftMode=planned?.nestedParentRemId?isPublicationDraft(planned):undefined;
    let source=linksOnly?structuredClone(item.source):promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
    if(linksOnly)await refreshFrozenWritingLabels(reader,source);
+   if(linksOnly)await readOnly(()=>refreshSourceTagContent(reader,source));
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
@@ -188,7 +190,7 @@ export async function auditControlled(o){
     ?await publisher.syncModel('legacy-footer-transition',{before:baselineArticle,article:remote}):null;
    if(legacyTransition){baselineArticle=legacyTransition.baseline;legacyFooter=true;}
    const blogFooter=(item.published?item.receipt:item.draft)?.blogFooter;
-   const metadataMode={...(legacyFooter?{plainBody:false}:{}),...(blogFooter?{blogFooter}:{})};
+   const metadataMode={declaration:base.sourceBaseline.nodes[0]?.declaration?.text,...(legacyFooter?{plainBody:false}:{}),...(blogFooter?{blogFooter}:{})};
    const decision=linksOnly?{direction:'none'}:promotion?{direction:'local'}:await publisher.syncModel('reconcile',{...metadataMode,draftCompletedOn,allowSourceRemoval:item.published,baselineSource:base.sourceBaseline,source,baselineArticle,article:remote});
    if(source.draftCompletedOn!==draftCompletedOn){
     if(!['none','local'].includes(decision.direction))throw Error('sync_draft_date_conflict');
@@ -199,7 +201,9 @@ export async function auditControlled(o){
    // a policy-only revision of an otherwise unchanged article.
    // A blog counterpart can appear, move or disappear without any article edits.
    const footerChanged=publisher.currentBlogFooter && !same(blogFooter,await publisher.currentBlogFooter(source.nodes[0]));
-   const policyChanged=footerChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
+   const declarationChanged=!same(base.sourceBaseline.nodes[0]?.declaration, source.nodes[0]?.declaration);
+   const frozenLabelChanged=linksOnly&&!same(base.sourceBaseline.nodes.map(n=>n.writingLabel),source.nodes.map(n=>n.writingLabel));
+   const policyChanged=footerChanged||declarationChanged||frozenLabelChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
    if(!o.projectionOnly&&item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
     const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
     const targetIds=new Set(reader.automaticDraftTime?.columnDocumentRemIds??[]);
@@ -309,7 +313,7 @@ export async function auditControlled(o){
     assert.equal(cloud.state,'draft');assert.equal(cloud.authorId,cfg.accountId);
     if(revision.preview)assert(atom(cloud,revision.preview),'sync_revision_preview_edited');
     else assert(!cloud.title&&!cloud.text,'sync_revision_preview_not_empty');
-    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,promotion:Boolean(promotion),projectionPolicyVersion,legacyFooter});o.saveSync();
+    Object.assign(revision,{stage:'writing',source,prepared,bodyText:bodyPrepared.bodyText??bodyPrepared.text,expectedPublic:remote,firstPublishedAt:meta.firstPublishedAt,seriesLabel:meta.seriesLabel,slot,promotion:Boolean(promotion),projectionPolicyVersion,legacyFooter});o.saveSync();
     const saved=atom(cloud,prepared)?cloud:await publisher.writeDraft(revision.previewId,prepared.title,prepared.html,cloud);
     assert(atom(saved,prepared),'sync_revision_readback_mismatch');
     await publisher.syncModel('assert-published',{before:remote,article:await publisher.syncModel('read-article',{id:item.id})});
@@ -473,7 +477,8 @@ export async function seedControlled(o){
   // Only advance after both editor and independent readback match that exact draft.
   const existing=collection[key];
   const sameDate=existing?.sourceBaseline?.draftCompletedOn===item.saved.source.draftCompletedOn;
-  if(existing&&(item.published||(sameDate&&existing.referenceVersion===item.saved.referenceVersion&&
+  const sameDeclaration=same(existing?.sourceBaseline?.nodes[0]?.declaration,item.saved.source.nodes[0]?.declaration);
+  if(existing&&(item.published||(sameDate&&sameDeclaration&&existing.referenceVersion===item.saved.referenceVersion&&
     (!item.saved.referenceVersion||existing.draftId===item.id))))continue;
   const actual=item.published?await o.publisher.verify(item.id):await o.publisher.readDraft(item.id);
   if(!atom(actual,item.saved))continue;

@@ -52,6 +52,11 @@ def reconcile(request,project,body):
     shape=lambda source:[(n['remId'],n.get('parentRemId') if n['depth'] else None,n['depth']) for n in source['nodes']]
     local_changed=bool(changed) or shape(base)!=shape(local)
     remote_changed=before['title']!=remote['title'] or normalize(old_html)!=normalize(html) or format_structure(old_html)!=format_structure(html)
+    declaration_changed = base['nodes'][0].get('declaration') != local['nodes'][0].get('declaration')
+    if declaration_changed:
+        if remote_changed:
+            return conflict('sync_declaration_and_remote_edit')
+        local_changed = True
     if missing and (remote_changed or not request.get('allowSourceRemoval')):
         return conflict('sync_source_deletion_requires_review',missing)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}

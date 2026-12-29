@@ -12,6 +12,7 @@ import {
   nextPublicationSlot,
   parseDraftDate,
   publicationSlot,
+  refreshSourceTagContent,
   resolveArticleColumns,
   reviewSlot,
   runArticles,
@@ -124,6 +125,82 @@ function fixture() {
     persisted: () => persisted,
   };
 }
+
+describe("publication declaration tags", () => {
+  it("reads the current writing label payload when refreshing an already frozen article", async () => {
+    const f = fixture();
+    f.remnote.editableTagContent = true;
+    f.remnote.writingPalette = new Map([["aside", String.raw`\color{#24669b}{\text{题外话}}`]]);
+    f.nodes.set("aside", { remId: "aside", title: "题外话", remType: "concept" });
+    f.nodes.set("label", {
+      remId: "label",
+      title: "#24669b 题外话",
+      remType: "text",
+      parentRemId: "aside",
+    });
+    const body = f.nodes.get("child") as ArticleRem;
+    body.remType = "text";
+    body.tags = [{ tagRemId: "aside", name: "题外话" }];
+    const source = await snapshotArticle(f.remnote, "one");
+    const prior = source.fingerprint;
+    expect(source.nodes[1]?.writingLabel).toBe(String.raw`\color{#24669b}{\text{题外话}}`);
+    await f.remnote.updateTitle("label", "#123456 补充");
+    await f.remnote.updateTitle("child", "New unfinished article text");
+    await refreshSourceTagContent(f.remnote, source);
+    expect(source.nodes[1]?.writingLabel).toBe(String.raw`\color{#123456}{\text{补充}}`);
+    expect(source.nodes[1]?.text).toBe("detail text");
+    expect(source.fingerprint).not.toBe(prior);
+  });
+
+  it("resolves an editable child of the exact root tag and refreshes the fingerprint", async () => {
+    const f = fixture();
+    f.remnote.declarationTagRemIds = ["generated", "calculation"];
+    f.nodes.set("generated", { remId: "generated", title: "AI Generated", remType: "concept" });
+    f.nodes.set("query", {
+      remId: "query",
+      title: "query:#[[AI Generated]]",
+      remType: "portal",
+      parentRemId: "generated",
+      inlineRefs: [{ targetRemId: "generated", text: "AI Generated" }],
+    });
+    f.nodes.set("statement", {
+      remId: "statement",
+      title: "本文由 AI 与人类共同撰写。",
+      remType: "text",
+      parentRemId: "generated",
+    });
+    const source = f.nodes.get("one") as ArticleRem;
+    const body = f.nodes.get("child") as ArticleRem;
+    body.tags = [{ tagRemId: "generated", name: "AI Generated" }];
+    expect((await snapshotArticle(f.remnote, "one")).nodes[0]?.declaration).toBeUndefined();
+    source.tags = body.tags;
+    const first = await snapshotArticle(f.remnote, "one");
+    expect(first.nodes[0]?.declaration).toEqual({
+      tagRemId: "generated",
+      text: "本文由 AI 与人类共同撰写。",
+    });
+    await f.remnote.updateTitle("statement", "修改后的声明。");
+    const second = await snapshotArticle(f.remnote, "one");
+    expect(second.nodes[0]?.declaration?.text).toBe("修改后的声明。");
+    expect(second.fingerprint).not.toBe(first.fingerprint);
+    source.tags = [...source.tags, { tagRemId: "calculation", name: "AI 演算" }];
+    await expect(snapshotArticle(f.remnote, "one")).rejects.toThrow(
+      "sync_declaration_tags_conflict",
+    );
+    source.tags = [{ tagRemId: "calculation", name: "AI 演算" }];
+    f.nodes.set("calculation", { remId: "calculation", title: "AI 演算", remType: "text" });
+    await expect(snapshotArticle(f.remnote, "one")).rejects.toThrow("sync_tag_content_invalid");
+    f.nodes.set("calculation-text", {
+      remId: "calculation-text",
+      title: "推导、计算、复核由 LLM 完成，其余部分由人类撰写。",
+      remType: "text",
+      parentRemId: "calculation",
+    });
+    expect((await snapshotArticle(f.remnote, "one")).nodes[0]?.declaration?.text).toBe(
+      f.nodes.get("calculation-text")?.title,
+    );
+  });
+});
 
 function taggedFixture() {
   const f = fixture();

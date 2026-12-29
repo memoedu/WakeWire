@@ -19,6 +19,18 @@ function resolve(local,remote,previous,initial){
  throw Error('sync_article_property_conflict');
 }
 
+async function propertyTagValues(o, bindings){
+ const permissions=Object.entries(bindings.permission);
+ if(!o.cfg.editableTagContent)return permissions;
+ const {readTagContent}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const values=await Promise.all(permissions.map(async([,id])=>[await readTagContent(o.reader,id),id]));
+ assert(equal(values.map(([value])=>value).sort(),['need_review','public','reserved']),'sync_tag_content_invalid');
+ assert.equal(await readTagContent(o.reader,bindings.pinned),'pinned','sync_tag_content_invalid');
+ const shared=o.cfg.unified?.sharedPublishedTagRemId;
+ if(shared)assert.equal(await readTagContent(o.reader,shared),'published','sync_tag_content_invalid');
+ return values;
+}
+
 async function physicalColumn(reader,root,columns,legacyArchived){
  const direct=columns.find(column=>column.documentRemId===root.parentRemId);
  if(direct||!columns.length||!legacyArchived||!root.parentRemId)return direct;
@@ -41,7 +53,7 @@ export async function syncArticleProperties(o,receipt,article){
  const root=await reader.read(sourceId);
  assert.equal(root.remId,sourceId,'sync_article_tag_identity_changed');
  const existing=new Set((root.tags??[]).map(tag=>tag.tagRemId));
- const permissions=Object.entries(bindings.permission);
+ const permissions=await (o.propertyTagValues??=propertyTagValues(o,bindings));
  const selected=permissions.filter(([,id])=>existing.has(id));
  assert(selected.length<=1,'sync_article_copyright_tags_conflict');
  let current=settingsOf(article);
@@ -89,7 +101,7 @@ export async function syncArticleProperties(o,receipt,article){
  }
  const fresh=changes.length||pinAttempted?await publisher.syncModel('read-article',{id:receipt.articleId}):article;
  assert(equal(settingsOf(fresh),current),'sync_article_property_readback_mismatch');
- const desiredTags=new Set([bindings.permission[desiredPermission]]);
+ const desiredTags=new Set([permissions.find(([value])=>value===desiredPermission)[1]]);
  if(issues.length||pinDeferred)desiredPin=null;
  if(desiredPin===true)desiredTags.add(bindings.pinned);
  for(const column of columnBindings)if(desiredColumns[column.id]&&physical?.id!==column.id)desiredTags.add(column.documentRemId);
