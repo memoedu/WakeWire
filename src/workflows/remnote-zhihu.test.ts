@@ -12,6 +12,7 @@ import {
   nextPublicationSlot,
   parseDraftDate,
   publicationSlot,
+  refreshSourceTagContent,
   resolveArticleColumns,
   reviewSlot,
   runArticles,
@@ -126,6 +127,31 @@ function fixture() {
 }
 
 describe("publication declaration tags", () => {
+  it("reads the current writing label payload when refreshing an already frozen article", async () => {
+    const f = fixture();
+    f.remnote.editableTagContent = true;
+    f.remnote.writingPalette = new Map([["aside", String.raw`\color{#24669b}{\text{题外话}}`]]);
+    f.nodes.set("aside", { remId: "aside", title: "题外话", remType: "concept" });
+    f.nodes.set("label", {
+      remId: "label",
+      title: "#24669b 题外话",
+      remType: "text",
+      parentRemId: "aside",
+    });
+    const body = f.nodes.get("child") as ArticleRem;
+    body.remType = "text";
+    body.tags = [{ tagRemId: "aside", name: "题外话" }];
+    const source = await snapshotArticle(f.remnote, "one");
+    const prior = source.fingerprint;
+    expect(source.nodes[1]?.writingLabel).toBe(String.raw`\color{#24669b}{\text{题外话}}`);
+    await f.remnote.updateTitle("label", "#123456 补充");
+    await f.remnote.updateTitle("child", "New unfinished article text");
+    await refreshSourceTagContent(f.remnote, source);
+    expect(source.nodes[1]?.writingLabel).toBe(String.raw`\color{#123456}{\text{补充}}`);
+    expect(source.nodes[1]?.text).toBe("detail text");
+    expect(source.fingerprint).not.toBe(prior);
+  });
+
   it("resolves an editable child of the exact root tag and refreshes the fingerprint", async () => {
     const f = fixture();
     f.remnote.declarationTagRemIds = ["generated", "calculation"];

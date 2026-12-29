@@ -763,11 +763,46 @@ async function refreshDeclaration(reader: ArticleReader, root: ArticleNode) {
   else delete root.declaration;
 }
 
-export async function refreshSourceDeclaration(reader: ArticleReader, source: ArticleSource) {
-  if (!reader.declarationTagRemIds) return;
+async function writingTagLabel(
+  reader: ArticleReader,
+  node: ArticleRem,
+  depth: number,
+  aiGeneratedTagRemId: string | undefined,
+  cache: Map<string, string>,
+) {
+  if (!depth || node.remType !== "text" || hasTag(node, aiGeneratedTagRemId)) return;
+  const tag = [...(reader.writingPalette ?? [])].find(([id]) => hasTag(node, id));
+  if (!tag || !reader.editableTagContent) return tag?.[1];
+  const id = tag[0];
+  if (!cache.has(id)) {
+    const value = await readTagContent(reader, id);
+    const match = /^(#[a-fA-F0-9]{6}) ([A-Za-z\u4e00-\u9fff ]{1,20})$/u.exec(value);
+    if (!match) throw Error("sync_tag_content_invalid");
+    cache.set(id, `\\color{${match[1]}}{\\text{${match[2]}}}`);
+  }
+  return cache.get(id);
+}
+
+export async function refreshSourceTagContent(reader: ArticleReader, source: ArticleSource) {
+  if (!reader.declarationTagRemIds && !reader.editableTagContent) return;
   const root = source.nodes[0];
   if (!root) throw Error("sync_tag_identity_changed");
   await refreshDeclaration(reader, root);
+  if (reader.editableTagContent) {
+    const cache = new Map<string, string>();
+    for (const node of source.nodes) {
+      if (node.writingTodo) continue;
+      const label = await writingTagLabel(
+        reader,
+        node,
+        node.depth,
+        source.aiGeneratedTagRemId,
+        cache,
+      );
+      if (label) node.writingLabel = label;
+      else delete node.writingLabel;
+    }
+  }
   source.fingerprint = fingerprint(source.nodes, source.aiGeneratedTagRemId);
 }
 
@@ -814,24 +849,13 @@ export async function snapshotArticle(
       depth > 0 &&
       nodes[0]?.remType === "document" &&
       node.remType === "document";
-    const writingTag =
-      depth &&
-      node.remType === "text" &&
-      remnote.writingPalette &&
-      !(aiGeneratedTagRemId && hasTag(node, aiGeneratedTagRemId))
-        ? [...remnote.writingPalette].find(([id]) => hasTag(node, id))
-        : undefined;
-    let writingLabel = writingTag?.[1];
-    if (writingTag && remnote.editableTagContent) {
-      const id = writingTag[0];
-      if (!tagContent.has(id)) {
-        const value = await readTagContent(remnote, id);
-        const match = /^(#[a-fA-F0-9]{6}) ([A-Za-z\u4e00-\u9fff ]{1,20})$/u.exec(value);
-        if (!match) throw Error("sync_tag_content_invalid");
-        tagContent.set(id, `\\color{${match[1]}}{\\text{${match[2]}}}`);
-      }
-      writingLabel = tagContent.get(id);
-    }
+    const writingLabel = await writingTagLabel(
+      remnote,
+      node,
+      depth,
+      aiGeneratedTagRemId,
+      tagContent,
+    );
     nodes.push({
       ...node,
       ...(writingLabel ? { writingLabel } : {}),

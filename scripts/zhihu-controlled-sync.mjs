@@ -34,7 +34,7 @@ export function revisionVersion(account, r){
   r.expectedPublic.title,r.expectedPublic.content,acceptedColumns(r.expectedPublic),Boolean(r.promotion),...(r.projectionPolicyVersion?[r.projectionPolicyVersion]:[]),...(r.legacyFooter?['legacy-footer']:[])])).digest('hex');
 }
 export async function auditControlled(o){
- const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,refreshSourceDeclaration,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const {applyDraftDate,applyAutomaticDraftDate,snapshotArticle,refreshSourceTagContent,scanArticles,validateArticle,isPublicationDraft,eligibleArticleSource,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
  const {state,sync,publisher,reader,cfg,slot}=o;
  delete o.propertyTagValues;
  const projectionPolicyVersion=publisher.projectionPolicyVersion?.();
@@ -166,7 +166,7 @@ export async function auditControlled(o){
    const planned=plannedSources.get(item.source.remId);
    const draftMode=planned?.nestedParentRemId?isPublicationDraft(planned):undefined;
    let source=linksOnly?structuredClone(item.source):promotion??await readOnly(()=>snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true,draftMode));
-   if(linksOnly&&reader.declarationTagRemIds)await readOnly(()=>refreshSourceDeclaration(reader,source));
+   if(linksOnly)await readOnly(()=>refreshSourceTagContent(reader,source));
    const checkRoot=current=>{
     if(!item.published||promotion)assert(eligibleArticleSource(promotion??item.source,current),'sync_document_required');
    };
@@ -201,7 +201,8 @@ export async function auditControlled(o){
    // A blog counterpart can appear, move or disappear without any article edits.
    const footerChanged=publisher.currentBlogFooter && !same(blogFooter,await publisher.currentBlogFooter(source.nodes[0]));
    const declarationChanged=!same(base.sourceBaseline.nodes[0]?.declaration, source.nodes[0]?.declaration);
-   const policyChanged=footerChanged||declarationChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
+   const frozenLabelChanged=linksOnly&&!same(base.sourceBaseline.nodes.map(n=>n.writingLabel),source.nodes.map(n=>n.writingLabel));
+   const policyChanged=footerChanged||declarationChanged||frozenLabelChanged||Boolean(projectionPolicyVersion&&base.projectionPolicyVersion!==projectionPolicyVersion);
    if(item.published&&!promotion&&!legacyFooter&&(['local','merge'].includes(decision.direction)||(decision.direction==='none'&&policyChanged))&&!source.draftCompletedOn){
     const original={...source,nodes:base.sourceBaseline.nodes.map(node=>({...node,createdAt:node.createdAt??source.nodes.find(current=>current.remId===node.remId)?.createdAt}))};
     const targetIds=new Set(reader.automaticDraftTime?.columnDocumentRemIds??[]);
