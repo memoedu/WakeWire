@@ -23,6 +23,8 @@ export interface ColumnDocument {
   title: string;
 }
 export interface ArticleReader extends RemNoteReader {
+  declarationTagRemIds?: string[] | undefined;
+  editableTagContent?: boolean | undefined;
   writingPalette?: ReadonlyMap<string, string> | undefined;
   pendingWritingLabels?:
     | ((nodes: ArticleNode[]) => Promise<{ ids: string[]; label: string }>)
@@ -50,6 +52,7 @@ export interface ArticleReader extends RemNoteReader {
   updateTags?(remId: string, add: string[], remove: string[]): Promise<void>;
 }
 export interface ArticleNode extends ArticleRem {
+  declaration?: { tagRemId: string; text: string };
   writingLabel?: string;
   writingTodo?: true;
   depth: number;
@@ -405,6 +408,7 @@ export interface ArticlePublisher {
     html: string;
     text: string;
     format: string;
+    bodyText?: string;
     hierarchyMode?: string;
     referenceVersion?: string;
     blogFooter?: { text: string; href: string } | undefined;
@@ -547,6 +551,7 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
           ...(n.nestedDocumentRef ? ["nested-document"] : []),
           ...(n.writingLabel ? [["writing-label", n.writingLabel]] : []),
           ...(n.writingTodo ? ["writing-todo"] : []),
+          ...(n.declaration ? [["declaration", n.declaration]] : []),
           ...(n.publicationDraft ? [true] : []),
         ]),
       ),
@@ -715,6 +720,57 @@ export async function applyDraftDate(
   applyAutomaticDraftDate(reader, source, state, now, save);
 }
 
+/** Read a tag's single physical payload, ignoring its native self-tag query view. */
+export async function readTagContent(reader: ArticleReader, id: string): Promise<string> {
+  const tag = await reader.read(id);
+  if (tag.remId !== id || tag.remType === "portal") throw Error("sync_tag_identity_changed");
+  const children = (await allChildren(reader, id)).filter(
+    (child) =>
+      !(
+        child.remType === "portal" &&
+        child.title.startsWith("query:#") &&
+        child.inlineRefs?.length === 1 &&
+        child.inlineRefs[0]?.targetRemId === id
+      ),
+  );
+  const child = children[0];
+  if (
+    children.length !== 1 ||
+    !child ||
+    child.parentRemId !== id ||
+    child.remType !== "text" ||
+    child.inlineRefs?.length ||
+    child.media?.length ||
+    (await allChildren(reader, child.remId)).length
+  )
+    throw Error("sync_tag_content_invalid");
+  const runs = await reader.richText?.(child.remId);
+  if (
+    runs === null ||
+    runs?.some((run) => typeof run.text !== "string" || Object.keys(run).length !== 1)
+  )
+    throw Error("sync_tag_content_invalid");
+  const text = (runs ? runs.map((run) => run.text).join("") : child.title).trim();
+  if (!text || /[\r\n]/u.test(text)) throw Error("sync_tag_content_invalid");
+  return text;
+}
+
+async function refreshDeclaration(reader: ArticleReader, root: ArticleNode) {
+  if (!reader.declarationTagRemIds) return;
+  const ids = reader.declarationTagRemIds.filter((id) => hasTag(root, id));
+  if (ids.length > 1) throw Error("sync_declaration_tags_conflict");
+  if (ids[0]) root.declaration = { tagRemId: ids[0], text: await readTagContent(reader, ids[0]) };
+  else delete root.declaration;
+}
+
+export async function refreshSourceDeclaration(reader: ArticleReader, source: ArticleSource) {
+  if (!reader.declarationTagRemIds) return;
+  const root = source.nodes[0];
+  if (!root) throw Error("sync_tag_identity_changed");
+  await refreshDeclaration(reader, root);
+  source.fingerprint = fingerprint(source.nodes, source.aiGeneratedTagRemId);
+}
+
 export async function snapshotArticle(
   remnote: ArticleReader,
   remId: string,
@@ -728,6 +784,7 @@ export async function snapshotArticle(
   const omittedRedRemIds: string[] = [];
   const omittedBacklinkPortalRemIds: string[] = [];
   const seen = new Set<string>();
+  const tagContent = new Map<string, string>();
   const visit = async (id: string, depth: number, parent?: string): Promise<void> => {
     if (seen.has(id)) throw new Error("cycle or duplicate in article subtree");
     if (depth > 80 || seen.size > 5000) throw new Error("article subtree exceeds safety bounds");
@@ -757,13 +814,24 @@ export async function snapshotArticle(
       depth > 0 &&
       nodes[0]?.remType === "document" &&
       node.remType === "document";
-    const writingLabel =
+    const writingTag =
       depth &&
       node.remType === "text" &&
       remnote.writingPalette &&
       !(aiGeneratedTagRemId && hasTag(node, aiGeneratedTagRemId))
-        ? [...remnote.writingPalette].find(([id]) => hasTag(node, id))?.[1]
+        ? [...remnote.writingPalette].find(([id]) => hasTag(node, id))
         : undefined;
+    let writingLabel = writingTag?.[1];
+    if (writingTag && remnote.editableTagContent) {
+      const id = writingTag[0];
+      if (!tagContent.has(id)) {
+        const value = await readTagContent(remnote, id);
+        const match = /^(#[a-fA-F0-9]{6}) ([A-Za-z\u4e00-\u9fff ]{1,20})$/u.exec(value);
+        if (!match) throw Error("sync_tag_content_invalid");
+        tagContent.set(id, `\\color{${match[1]}}{\\text{${match[2]}}}`);
+      }
+      writingLabel = tagContent.get(id);
+    }
     nodes.push({
       ...node,
       ...(writingLabel ? { writingLabel } : {}),
@@ -795,6 +863,7 @@ export async function snapshotArticle(
   }
   const root = nodes[0];
   if (!root || (!root.parentRemId && !allowRoot)) throw new Error("article root parent is missing");
+  await refreshDeclaration(remnote, root);
   return {
     remId,
     parentRemId: root.parentRemId ?? "",
@@ -842,6 +911,12 @@ async function validatePublishedTag(
     node.remType === "portal"
   )
     throw new Error("published tag is not the bound Document's 已发布 node");
+  if (
+    remnote.editableTagContent &&
+    tagRemId === remnote.sharedPublishedTagRemId &&
+    (await readTagContent(remnote, tagRemId)) !== "published"
+  )
+    throw Error("sync_tag_content_invalid");
 }
 
 function queueChildren(reader: ArticleReader, parent: string): Promise<ArticleRem[]> {
@@ -1441,7 +1516,7 @@ export function nextPublicationSlot(now: Date): string {
 
 export function validateArticle(
   source: ArticleSource,
-  prepared: { title: string; text: string; hierarchyMode?: string },
+  prepared: { title: string; text: string; bodyText?: string; hierarchyMode?: string },
   state: ArticleState,
 ): void {
   const maxDepth = Math.max(
@@ -1454,13 +1529,13 @@ export function validateArticle(
     throw new Error("Zhihu supports at most five list levels; source hierarchy requires review");
   if (!prepared.title.trim() || [...prepared.title].length > 100 || /[\r\n]/u.test(prepared.title))
     throw new Error("article title must be one line within 100 characters");
-  if (prepared.text.length < 9 || [...prepared.text].length > 100000)
+  if ((prepared.bodyText ?? prepared.text).length < 9 || [...prepared.text].length > 100000)
     throw new Error("article body must contain 9 to 100000 characters");
   if (
     state.receipts.some(
       (r) =>
         r.title.replace(SERIES_SUFFIX, "") === prepared.title.replace(SERIES_SUFFIX, "") &&
-        (r.bodyText ?? r.text) === prepared.text,
+        (r.bodyText ?? r.text) === (prepared.bodyText ?? prepared.text),
     )
   )
     throw new Error("duplicate article content; automatic publication blocked");
@@ -1830,7 +1905,7 @@ export async function runArticles(options: {
     if (!manual && publicationSlot(options.currentTime?.() ?? options.now) !== slot)
       return { status: "window-ended", published: 0, archived, blocked: scan.blocked.length };
   }
-  const bodyText = prepared.text;
+  const bodyText = prepared.bodyText ?? prepared.text;
   const firstPublishedAt = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "Asia/Shanghai",
     year: "numeric",

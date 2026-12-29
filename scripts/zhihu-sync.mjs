@@ -33,6 +33,8 @@ const publisher=new ZhihuPublisher(cfg,values.apply?'upload':'local');
 publisher.publish=async()=>{throw Error('Directional sync never publishes articles');};
 const reader=new ArticleRemNoteMcp();reader.secondary=cfg.unified?.secondary;
 reader.writingPalette=writingPalette(cfg);
+reader.declarationTagRemIds=cfg.declarationTagRemIds;
+reader.editableTagContent=cfg.editableTagContent;
 reader.automaticDraftTime=cfg.automaticDraftTime;
 let lockOwned=false;
 const lock=()=>{const fd=fs.openSync(path.join(home,'run.lock'),'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'directional-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);lockOwned=true;};
@@ -54,9 +56,9 @@ try{
    assert(![...source.nodes,...baseline.nodes].some(node=>node.nestedDocumentRef),'sync_nested_document_remote_edit_requires_review');
    assert(!source.omittedBacklinkPortalRemIds?.length&&!baseline.omittedBacklinkPortalRemIds?.length,'sync_derived_backlink_remote_edit_requires_review');
    if(receipt.source.draftCompletedOn)source.draftCompletedOn=receipt.source.draftCompletedOn;
-   const plan=await helper({action:'plan',draftCompletedOn:source.draftCompletedOn,source,baseline,article});
+   const plan=await helper({action:'plan',draftCompletedOn:source.draftCompletedOn,blogFooter:receipt.blogFooter,source,baseline,article});
    if(source.omittedRedRemIds||baseline.omittedRedRemIds)assert(plan.changes.every(row=>row.oldId&&!row.parentChanged),'sync_red_filter_structure_requires_review');
-   plans.push(plan);captures.push({articleId:receipt.articleId,source,article});
+   plans.push(plan);captures.push({articleId:receipt.articleId,source,article,blogFooter:receipt.blogFooter});
   }
   capture('pull-plan.json',plans);capture('capture.json',captures);
   if(!values.apply){console.log(JSON.stringify({status:'sync-plan',articles:plans.length,changes:plans.flatMap(p=>p.changes).length,published:0}));}
@@ -69,7 +71,7 @@ try{
    for(const item of captures){
     const source=await snapshotArticle(reader,item.source.remId,Boolean(item.source.tagTrigger),cfg.aiGeneratedTagRemId,true);
     if(item.source.draftCompletedOn)source.draftCompletedOn=item.source.draftCompletedOn;
-    const verified=await helper({action:'verify',draftCompletedOn:source.draftCompletedOn,source,before:item.source,article:item.article});proof.push({articleId:item.articleId,...verified});
+    const verified=await helper({action:'verify',draftCompletedOn:source.draftCompletedOn,blogFooter:item.blogFooter,source,before:item.source,article:item.article});proof.push({articleId:item.articleId,...verified});
     sync.articles[item.articleId]={sourceId:source.remId,sourceBaseline:source,publishedSnapshot:item.article,lastPullAt:new Date().toISOString(),publicationFooter:verified.publicationFooter};
    }
    atomic(syncFile,sync);atomic(path.join(bundle,'verification.json'),proof);

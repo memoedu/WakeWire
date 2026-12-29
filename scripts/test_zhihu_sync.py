@@ -11,6 +11,38 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_declaration_is_reviewed_metadata_and_never_pulled_into_source(self):
+        from zhihu_sync import adapter
+        base, _ = fixture()
+        base['nodes'][1].update(text='Original body text', richText=[{'text': 'Original body text'}])
+        statement = '本文由 AI 与人类共同撰写。'
+        base['nodes'][0]['declaration'] = {'tagRemId': 'tag', 'text': statement}
+        local = copy.deepcopy(base)
+        local['nodes'][0]['declaration']['text'] = '修改后的声明。'
+
+        def article(source, date=None, legacy=False):
+            stamp = '2026.01.01 12:00' if legacy else None
+            series = '第2 篇 | day 1' if legacy else None
+            result = adapter.finish_prepared(adapter.prepare_layout(source['nodes'], stamp), stamp, [], series,
+                                            date, declaration=source['nodes'][0]['declaration']['text'])
+            return {'id': '123', 'title': result['title'], 'content': result['html']}
+
+        for date, legacy in ((None, False), ('2026.11.21', False), ('2026.11.21 12:30', False), (None, True)):
+            before = article(base, date, legacy)
+            request = {'action': 'reconcile', 'plainBody': not legacy, 'draftCompletedOn': date,
+                       'baselineSource': base, 'source': local, 'baselineArticle': before, 'article': before}
+            self.assertEqual(main(request)['direction'], 'local')
+            self.assertEqual(main({**request, 'source': base})['direction'], 'none')
+            with self.assertRaisesRegex(ValueError, 'sync_declaration_changed'):
+                main({**request, 'article': article(local, date, legacy)})
+            result = main({'action': 'metadata', 'plainBody': not legacy, 'draftCompletedOn': date,
+                           'declaration': statement, 'article': before})
+            self.assertEqual(result['body'], adapter.prepare_layout(base['nodes'])['html'])
+            if date or legacy:
+                self.assertIn('<p>' + statement + '</p><p>', before['content'])
+            else:
+                self.assertTrue(before['content'].endswith('<p>' + statement + '</p>'))
+
     def test_final_blog_line_follows_both_date_styles_and_roundtrips(self):
         from urllib.parse import quote
         from zhihu_sync import adapter

@@ -18,6 +18,11 @@ import {
 export function reviewIssue(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   for (const [pattern, label] of [
+    [/declaration_tags_conflict/u, "文章母节点有多个声明 Tag，请保留所需的一种。"],
+    [
+      /tag_content_invalid|tag_identity_changed/u,
+      "发布 Tag 的原节点或子内容无法核验，请检查对应设置。",
+    ],
     [/draft_date/u, "初稿日期节点或回收位置未能核实，已暂停该篇送审。"],
     [/^sync_remnote/u, "RemNote 读取或连接失败，本轮同步与审核未完成，已保留既有草稿。"],
     [/^sync_/u, "双向同步存在待处理的冲突或格式问题，已保留双方内容，请查看同步反馈。"],
@@ -284,6 +289,11 @@ export function articleFeedback(state: ArticleState, now: Date, phase: string, s
 }
 
 function syncIssue(code: string): string {
+  if (code.includes("declaration_tags_conflict"))
+    return "文章母节点有多个声明 Tag，请保留所需的一种。";
+  if (code.includes("declaration")) return "声明文案或声明段落发生冲突，需核对原 Tag 和知乎文末。";
+  if (code.includes("tag_content_invalid") || code.includes("tag_identity_changed"))
+    return "发布 Tag 的原节点或子内容无法核验，请检查对应设置。";
   if (code === "sync_article_pin_forbidden")
     return "知乎拒绝置顶操作（HTTP 403），保留置顶标签及其他已完成的同步。";
   if (code === "sync_article_multiple_pin_tags")

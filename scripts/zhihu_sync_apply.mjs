@@ -27,6 +27,8 @@ for(const p of plans){assert.equal(p.deletedIds,0);for(const row of p.changes)if
 class SyncReader extends ArticleRemNoteMcp{invoke(name,args){return this.call(name,args);}}
 const m=new SyncReader();
 m.writingPalette=writingPalette(config);
+m.declarationTagRemIds=config.declarationTagRemIds;
+m.editableTagContent=config.editableTagContent;
 const lock=path.join(path.dirname(configFile),'run.lock');
 if(parentLock){assert(Number.isSafeInteger(parentLock)&&parentLock>0);assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).pid,parentLock);process.kill(parentLock,0);}
 else{const fd=fs.openSync(lock,'wx',0o600);fs.writeFileSync(fd,JSON.stringify({pid:process.pid,operation:'zhihu-pull-sync'}));fs.fsyncSync(fd);fs.closeSync(fd);}
