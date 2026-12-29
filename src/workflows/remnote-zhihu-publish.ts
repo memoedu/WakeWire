@@ -278,7 +278,7 @@ export async function publishPreparedArticles(options: {
     );
     seriesLabel = numbered.slice(numbered.lastIndexOf("（") + 1, -1);
   }
-  const bodyText = prepared.text;
+  const bodyText = prepared.bodyText ?? prepared.text;
   const firstPublishedAt = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "Asia/Shanghai",
     year: "numeric",

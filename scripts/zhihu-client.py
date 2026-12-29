@@ -63,7 +63,8 @@ def validate_links(html):
 
 def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, mention_bindings=None, series_label=None, diagrams=None):
     result = prepare_layout(nodes, first_published_at, ai_generated_tag_rem_id, diagrams)
-    return finish_prepared(result, first_published_at, mention_bindings, series_label)
+    return finish_prepared(result, first_published_at, mention_bindings, series_label,
+                           declaration=nodes[0].get('declaration', {}).get('text'))
 
 
 def blog_footer_html(footer):
@@ -88,7 +89,13 @@ def split_blog_footer(html, footer):
     return html[:match.start()], match[0]
 
 
-def finish_prepared(result, first_published_at, mention_bindings, series_label, draft_completed_on=None, blog_footer=None):
+def declaration_html(text):
+    if not isinstance(text, str) or not text.strip() or '\n' in text or '\r' in text:
+        raise ValueError('article_declaration_invalid')
+    return '<p>' + escape(text) + '</p>'
+
+
+def finish_prepared(result, first_published_at, mention_bindings, series_label, draft_completed_on=None, blog_footer=None, declaration=None):
     if draft_completed_on is not None:
         if (first_published_at is not None or series_label is not None or
                 not re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?: [0-9]{2}:[0-9]{2})?", draft_completed_on)):
@@ -104,6 +111,17 @@ def finish_prepared(result, first_published_at, mention_bindings, series_label, 
             raise ValueError("article_series_footer_position_invalid")
         result["html"] = result["html"][:-len(tail)] + "<p>" + series_label + "</p>" + tail
         result["seriesLabel"] = series_label
+    if declaration is not None:
+        line = declaration_html(declaration)
+        if draft_completed_on is not None or first_published_at is not None:
+            position = result['html'].rfind('<p>')
+            result['html'] = result['html'][:position] + line + result['html'][position:]
+        else:
+            original_body = apply_mentions(result['html'], mention_bindings or [])
+            if blog_footer and not original_body.rstrip().endswith(blog_footer_html(blog_footer)):
+                original_body += blog_footer_html(blog_footer)
+            result['bodyText'] = normalize(original_body)
+            result['html'] += '<p class="ztext-empty-paragraph"><br/></p>' + line
     bindings = mention_bindings or []
     result["html"] = apply_mentions(result["html"], bindings)
     if blog_footer:
@@ -573,7 +591,7 @@ def main(request):
             names = mention_names(base["html"])
             bindings = resolve_mentions(checked_client(), names, request.get("mentionBindings", [])) if names else []
             result = finish_prepared(base, request.get("firstPublishedAt"), bindings, request.get("seriesLabel"),
-                                     request.get("draftCompletedOn"), request.get("blogFooter"))
+                                     request.get("draftCompletedOn"), request.get("blogFooter"), request.get("declaration"))
             if execution:
                 result["layoutExecution"] = execution
         return result

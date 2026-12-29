@@ -45,6 +45,28 @@ def body(article):
     if not match:raise ValueError('sync_publication_footer_unrecognized')
     return article['content'][:match.start()],article['content'][match.start():]
 
+def split_declaration(html, expected, dated):
+    if not expected:
+        return html
+    line = adapter.declaration_html(expected)
+    end = len(html.rstrip())
+    if dated:
+        date = re.search(r'<p(?:\s[^>]*)?>(?:初稿完成于 |初稿写于 |首次发布时间：)[^<]*</p>\s*$', html)
+        if not date:
+            raise ValueError('sync_declaration_changed')
+        end = date.start()
+    paragraph = re.search(r'<p(?:\s[^>]*)?>[^<]*</p>\s*$', html[:end])
+    if (not paragraph or normalize(paragraph[0]) != normalize(line)
+            or format_structure(paragraph[0]) != format_structure(line)):
+        raise ValueError('sync_declaration_changed')
+    start = paragraph.start()
+    if not dated:
+        gap = re.search(r'<p(?:\s[^>]*)?>\s*<br\s*/?>\s*</p>\s*$', html[:start])
+        if not gap:
+            raise ValueError('sync_declaration_changed')
+        start = gap.start()
+    return html[:start] + html[end:]
+
 def article_plan(source,article,split=body):
     if any(node.get('writingLabel') for node in source['nodes']):
         raise ValueError('sync_writing_label_remote_edit_requires_review')
@@ -67,8 +89,12 @@ def article_plan(source,article,split=body):
 def main(request):
     action=request['action']
     expected=request.get('draftCompletedOn')
+    baseline = request.get('baselineSource') or request.get('baseline') or request.get('before') or request.get('source') or {}
+    nodes = baseline.get('nodes') or [{}]
+    declaration = request.get('declaration', nodes[0].get('declaration', {}).get('text'))
     def split(article):
         content,_=adapter.split_blog_footer(article['content'],request.get('blogFooter'))
+        content=split_declaration(content,declaration, bool(expected) or not request.get('plainBody'))
         source={**article,'content':content}
         return unified_body(source,expected) if request.get('plainBody') else body(source)
     def project(source, article):
