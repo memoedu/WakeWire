@@ -4,7 +4,7 @@ from collections import Counter
 from html import unescape
 from html.parser import HTMLParser
 from zhihu_outline_overflow import OutlineTree,Element,serialize
-from zhihu_article_format import equation,canonical_cards,canonical_link,native_html,normalize,format_structure
+from zhihu_article_format import equation,canonical_cards,canonical_link,native_html,normalize,format_structure,prepare as prepare_layout
 
 AI_TEX=r'\color{#7040a0}{\text{AI}}'
 class Attrs(HTMLParser):
@@ -108,8 +108,38 @@ def rows_from_html(html):
     visit(tree.root)
     return rows,gaps
 
+def verified_writing_label_rows(source, remote, gaps):
+    """Remove only unchanged derived labels from a fixed-shape editor readback."""
+    nodes = source['nodes']
+    plain = [{k:v for k,v in node.items() if k not in ('writingLabel','writingTodo')} for node in nodes]
+    flags = {'ai_generated_tag_rem_id':source.get('aiGeneratedTagRemId')}
+    labelled_rows, labelled_gaps = rows_from_html(prepare_layout(nodes, **flags)['html'])
+    plain_rows, plain_gaps = rows_from_html(prepare_layout(plain, **flags)['html'])
+    error = 'sync_writing_label_remote_edit_requires_review'
+    if len(remote) != len(labelled_rows) or len(remote) != len(plain_rows) or gaps != labelled_gaps or gaps != plain_gaps:
+        raise ValueError(error)
+    def identity(row):
+        return row['depth'], row['kind'], row['aiPrefix'], signature(row['runs'])
+    labels = {node['writingLabel'] for node in nodes if node.get('writingLabel')}
+    def label_runs(row):
+        return [(index,run['tex']) for index,run in enumerate(row['runs'])
+                if run.get('type') == 'math' and run['tex'] in labels]
+    verified = []
+    for actual, labelled, unlabelled in zip(remote, labelled_rows, plain_rows):
+        if label_runs(actual) != label_runs(labelled):
+            raise ValueError(error)
+        if identity(labelled) != identity(unlabelled):
+            if identity(actual) != identity(labelled):
+                raise ValueError(error)
+            verified.append(unlabelled)
+        else:
+            verified.append(actual)
+    return verified
+
 def plan_article(source,remote_body):
     remote,gaps=rows_from_html(remote_body)
+    if any(node.get('writingLabel') for node in source['nodes']):
+        remote=verified_writing_label_rows(source,remote,gaps)
     if any('\ufffd' in row['key'] for row in remote):
         raise ValueError('sync_remote_replacement_character_requires_review')
     local=[n for n in source['nodes'][1:] if n['text'].strip()]
@@ -170,6 +200,9 @@ def plan_article(source,remote_body):
         retained=[n['id'] for n in nodes if n['parentId']==parent and n['oldId'] and not n['parentChanged']]
         original_order=[n['remId'] for n in local if n['remId'] in set(retained)]
         if retained!=original_order:raise ValueError('sync_sibling_reorder_requires_review')
+    labelled_ids={node['remId'] for node in source['nodes'] if node.get('writingLabel')}
+    if labelled_ids and any(not row['oldId'] or row['parentChanged'] or row['oldId'] in labelled_ids for row in changes):
+        raise ValueError('sync_writing_label_remote_edit_requires_review')
     blank_intents=[]
     original=source['nodes']
     for gap_at,gap_count in Counter(gaps).items():

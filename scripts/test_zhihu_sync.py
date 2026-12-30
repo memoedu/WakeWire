@@ -185,6 +185,36 @@ class SyncHelperTests(unittest.TestCase):
         request['article']={**actual,'content':adapter.prepare(local['nodes'])['html']}
         self.assertEqual(main(request)['direction'],'converged')
 
+    def test_pull_independent_edit_preserves_pending_writing_command(self):
+        from zhihu_sync import adapter
+        base,_=fixture()
+        body='A substantial independent paragraph about a topic.'
+        revised=body+' Additional detail.'
+        base['nodes'][1].update(text=body,richText=[{'text':body}],remType='text')
+        todo='%Follow up on the source links'
+        base['nodes'].append({'remId':'todo','parentRemId':'root','depth':1,'remType':'text',
+                              'text':todo,'richText':[{'text':todo}], 'writingTodo':True,
+                              'writingLabel':r'\color{#7040a0}{\text{AI 待办}}'})
+        before={'id':'123','title':'Title','content':adapter.prepare(base['nodes'])['html']}
+        actual={**before,'content':before['content'].replace(body,revised)}
+        request={'action':'reconcile','plainBody':True,'baselineSource':base,'source':base,
+                 'baselineArticle':before,'article':actual}
+        result=main(request)
+        self.assertEqual(result['direction'],'remote')
+        self.assertEqual([row['oldId'] for row in result['pullPlan']['changes']],['body'])
+        self.assertEqual(result['pullPlan']['changes'][0]['runs'],[{'text':revised}])
+        source=copy.deepcopy(base)
+        source['nodes'][1].update(text=revised,richText=[{'text':revised}])
+        self.assertTrue(main({'action':'verify','plainBody':True,'before':base,'source':source,'article':actual})['verified'])
+        changed_label=copy.deepcopy(source)
+        changed_label['nodes'][-1]['writingLabel']=r'\color{#7040a0}{\text{Other}}'
+        for modified in (actual['content'].replace('Follow up on the source links','Changed command'),
+                         adapter.prepare(changed_label['nodes'])['html'],
+                         actual['content'].replace('</ul>','<li>New row</li></ul>')):
+            result=main({**request,'article':{**actual,'content':modified}})
+            self.assertEqual(result['direction'],'conflict')
+            self.assertNotIn('pullPlan',result)
+
     def test_minute_draft_footer_round_trip(self):
         from zhihu_sync import adapter
         source,article=fixture()
