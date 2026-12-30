@@ -1365,6 +1365,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         "audit",
         "publish-now",
         "publish-revision",
+        "publish-auto-revision",
         "public-reviews",
         "adopt",
         "draft",
@@ -1390,6 +1391,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       accountId: config.accountId,
       articles: config.unified.articlesEnabled,
       revisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
+      automaticRevisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
       digests: config.unified.digestEnabled,
       digestAutoPublishFrom: config.unified.digestAutoPublishFrom,
       readState: () => readState(path.join(home, "state.json")),
@@ -1482,10 +1484,11 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
   )
     throw new Error("article queue paused");
 
-  if (action === "publish-revision") {
+  if (action === "publish-revision" || action === "publish-auto-revision") {
     if (
       !config.unified ||
       !config.controlledSync ||
+      (action === "publish-auto-revision" && !workbenchApproval) ||
       !sourceRemId ||
       !/^[1-9]\d*$/u.test(sourceRemId) ||
       !articleId ||
