@@ -457,6 +457,47 @@ describe('controlled article sync ownership and recovery',()=>{
   await auditControlled(o);expect(o.sync.operations['123'].stage).toBe('pulling');expect(o.calls.apply).toBe(1);
   await auditControlled(o);expect(o.calls.apply).toBe(1);expect(o.state.syncFeedback.articles[0].issues).toEqual(['sync_pending_operation_requires_review']);
  });
+ it('records an author-edited public body after a verified native pull without consulting the old approved body',async()=>{
+  const o=await fixture();
+  const revised=await o.publisher.prepare((await snapshotArticle(o.reader,'root')).nodes,'2026.01.02 12:00','第3 篇 | day 2');
+  o.remote.content=revised.html;
+  o.nodes.get('body').title='Original independently checked body.';
+  o.decision={direction:'remote',pullPlan:{changes:[{id:'body',runs:[{text:'A revised independently checked body.'}]}]}};
+  o.apply=async()=>{o.calls.apply++;o.nodes.get('body').title='A revised independently checked body.';};
+  o.publisher.verify=async()=>{throw Error('previous approved version no longer matches');};
+  o.sync.revisions={'123':{stage:'completed',version:'previous-approved-version'}};
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.state.receipts[0].text).toBe(revised.text);
+  expect(o.sync.articles['123'].sourceBaseline.nodes[1].text).toBe('A revised independently checked body.');
+  expect(o.sync.revisions['123']).toEqual({stage:'completed',version:'previous-approved-version'});
+  expect(o.sync.operations['123']).toBeUndefined();
+  expect(o.calls).toMatchObject({apply:1,create:0,write:0,update:0});
+ });
+ it('finishes a verified pull by independently reading both ends and never replays the native write',async()=>{
+  const o=await fixture();
+  const sourceAfter=await snapshotArticle(o.reader,'root');
+  const revised=await o.publisher.prepare(sourceAfter.nodes,'2026.01.02 12:00','第3 篇 | day 2');
+  o.remote.content=revised.html;
+  const operation={stage:'pull-verified',decision:'remote',sourceBefore:o.sync.articles['123'].sourceBaseline,remote:structuredClone(o.remote),bundle:'existing-journal'};
+  o.sync.operations={'123':operation};
+  const original=o.publisher.syncModel;
+  o.publisher.syncModel=async(action,args)=>{
+   if(action==='reconcile')throw Error('must not replan a verified pull');
+   if(action==='verify')expect(args.source.fingerprint).toBe(sourceAfter.fingerprint);
+   const result=await original(action,args);
+   return action==='view'?{...result,title:args.article.title}:result;
+  };
+  o.publisher.verify=async()=>{throw Error('previous approved version no longer matches');};
+  o.remote.title='A later public title';
+  expect((await auditControlled(o)).issues).toBe(1);
+  expect(o.sync.operations['123']).toEqual(operation);
+  o.remote.title=revised.title;
+  expect((await auditControlled(o)).issues).toBe(0);
+  expect(o.state.receipts[0].text).toBe(revised.text);
+  expect(o.sync.operations['123']).toBeUndefined();
+  expect(o.state.syncFeedback.articles[0].status).toBe('synchronized');
+  expect(o.calls).toMatchObject({apply:0,create:0,write:0,update:0});
+ });
  it('cancels an obsolete staged revision when the local change is withdrawn before review',async()=>{
   const o=await fixture();await auditControlled(o);o.decision={direction:'none'};o.nodes.get('body').title='Original independently checked body.';
   await auditControlled(o);expect(o.sync.revisions['123'].stage).toBe('cancelled');await publishControlled(o);expect(o.calls.update).toBe(0);
