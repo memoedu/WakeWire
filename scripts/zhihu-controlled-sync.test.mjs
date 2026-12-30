@@ -60,6 +60,18 @@ describe('controlled article sync ownership and recovery',()=>{
   expect(o.state.receipts[0].source.nodes[1].writingTodo).toBeUndefined();
   expect(o.calls).toMatchObject({create:1,write:1,apply:0,update:0});
  });
+ it('checks the live RemNote source before an automatic update and never submits a stale snapshot',async()=>{
+  const o=await fixture();o.cfg.unified={articlesEnabled:true};
+  await auditControlled(o);const row=o.sync.revisions['123'];
+  o.approval={id:'123',version:row.version};o.slot='manual:'+row.version;o.currentSlot=()=>o.slot;o.automaticRevision=true;
+  o.nodes.get('body').title='Changed after the revision was prepared.';
+  expect((await publishControlled(o)).updated).toBe(0);
+  expect(o.calls.update).toBe(0);expect(row.issue).toBe('sync_source_changed_before_automatic_revision');
+  await auditControlled(o);const fresh=o.sync.revisions['123'];
+  o.approval.version=fresh.version;o.slot='manual:'+fresh.version;
+  expect((await publishControlled(o)).updated).toBe(1);
+  expect(o.calls.update).toBe(1);expect(o.state.syncFeedback.articles[0].status).toBe('unchanged');
+ });
  it('refreshes a known preview for a writing label without publishing or writing source notes',async()=>{
   const o=await fixture();
   expect((await auditControlled(o)).issues).toBe(0);

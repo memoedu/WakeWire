@@ -801,7 +801,12 @@ export class ZhihuPublisher implements ArticlePublisher {
         .update(this.config.publishing.origin)
         .update(fs.readFileSync(this.config.publishing.module));
       const engine = path.dirname(this.config.publishing.module);
-      for (const name of ["illustration_review.py", "illustration_registry.py", "illustration_native.py", "illustration_release.py"]) {
+      for (const name of [
+        "illustration_review.py",
+        "illustration_registry.py",
+        "illustration_native.py",
+        "illustration_release.py",
+      ]) {
         const file = path.join(engine, name);
         if (fs.existsSync(file)) hash.update(name).update(fs.readFileSync(file));
       }
@@ -906,8 +911,16 @@ export class ZhihuPublisher implements ArticlePublisher {
           snapshotPath: this.config.cookieSnapshot,
           expectedAccountId: this.config.accountId,
           columnId: this.config.columnId,
-          ...(this.config.publishing && fs.existsSync(path.join(path.dirname(this.config.publishing.module), "illustration_native.py"))
-            ? { illustrationEngine: path.join(path.dirname(this.config.publishing.module), "illustration_native.py") }
+          ...(this.config.publishing &&
+          fs.existsSync(
+            path.join(path.dirname(this.config.publishing.module), "illustration_native.py"),
+          )
+            ? {
+                illustrationEngine: path.join(
+                  path.dirname(this.config.publishing.module),
+                  "illustration_native.py",
+                ),
+              }
             : {}),
           ...args,
         }),
@@ -1410,6 +1423,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         "audit-projections",
         "publish-now",
         "publish-revision",
+        "publish-auto-revision",
         "public-reviews",
         "adopt",
         "draft",
@@ -1435,6 +1449,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       accountId: config.accountId,
       articles: config.unified.articlesEnabled,
       revisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
+      automaticRevisions: config.unified.articlesEnabled && Boolean(config.controlledSync),
       digests: config.unified.digestEnabled,
       digestAutoPublishFrom: config.unified.digestAutoPublishFrom,
       readState: () => readState(path.join(home, "state.json")),
@@ -1550,10 +1565,11 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
     return;
   }
 
-  if (action === "publish-revision") {
+  if (action === "publish-revision" || action === "publish-auto-revision") {
     if (
       !config.unified ||
       !config.controlledSync ||
+      (action === "publish-auto-revision" && !workbenchApproval) ||
       !sourceRemId ||
       !/^[1-9]\d*$/u.test(sourceRemId) ||
       !articleId ||

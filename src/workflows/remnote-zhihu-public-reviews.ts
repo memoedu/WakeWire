@@ -22,7 +22,12 @@ const problems = {
   verify: "提交结果待核对，请勿重复提交",
   prepare: "发布前核验失败，未提交",
 } as const;
-type Job = Review & { status: Status; approvedAt: string; problem?: keyof typeof problems };
+type Job = Review & {
+  status: Status;
+  approvedAt: string;
+  mode?: "automatic-revision";
+  problem?: keyof typeof problems;
+};
 
 // Persist a closed set of diagnostics. SDK failures can contain source content.
 function failureKind(error: unknown): keyof typeof problems {
@@ -38,6 +43,9 @@ type RevisionRecord = {
   previewId: string;
   prepared: { title: string; nestedLinksReady?: boolean };
   source?: ArticleDraft["source"];
+  expectedPublic?: { id?: string; state?: string; author?: { id?: string } };
+  issue?: string;
+  checkedAt?: string;
   stage: string;
   version: string;
 };
@@ -72,6 +80,7 @@ type Options = {
   accountId: string;
   articles: boolean;
   revisions: boolean;
+  automaticRevisions?: boolean;
   digests: boolean;
   digestAutoPublishFrom?: string | undefined;
   readState(): ArticleState;
@@ -275,6 +284,39 @@ export function publicReviews(options: Options) {
       : undefined;
   }
 
+  // The standing edit authorization follows the original verified publication.
+  // A new draft, an unrelated article or a conflicted sync cannot inherit it.
+  function automaticRevision(review: Review, current: ReturnType<typeof snapshot>) {
+    if (!options.automaticRevisions || review.kind !== "revision") return false;
+    const row = current.revisions[review.target];
+    if (
+      !row?.source?.remId ||
+      row.issue ||
+      row.previewId === row.articleId ||
+      String(row.expectedPublic?.id) !== review.target ||
+      row.expectedPublic?.state !== "published" ||
+      row.expectedPublic.author?.id !== options.accountId
+    )
+      return false;
+    const receipts = current.state.receipts.filter((r) => r.articleId === review.target);
+    if (
+      receipts.length !== 1 ||
+      receipts[0]?.source.remId !== row.source.remId ||
+      !["verified", "archived"].includes(receipts[0].stage)
+    )
+      return false;
+    const feedback = current.state.syncFeedback?.articles.filter(
+      (r) => r.articleId === review.target,
+    );
+    return (
+      feedback?.length === 1 &&
+      feedback[0]?.sourceRemId === row.source.remId &&
+      feedback[0].status === "revision-approved" &&
+      !feedback[0].issues.length &&
+      (!feedback[0].version || feedback[0].version === row.version)
+    );
+  }
+
   function list() {
     const current = snapshot();
     const label = { article: "知乎文章", revision: "知乎文章修订", digest: "知乎想法日报" };
@@ -356,7 +398,9 @@ export function publicReviews(options: Options) {
       ...(current.state.columnIssues?.length ? { columnIssues: current.state.columnIssues } : {}),
       batches: current.pending
         .filter(
-          (review) => review.kind === "digest" || (!refreshing && refresh?.status !== "failed"),
+          (review) =>
+            !(options.automaticRevisions && review.kind === "revision") &&
+            (review.kind === "digest" || (!refreshing && refresh?.status !== "failed")),
         )
         .filter(
           (review) =>
@@ -532,6 +576,39 @@ export function publicReviews(options: Options) {
       return;
     }
     const current = workerSnapshot();
+    if (options.automaticRevisions) {
+      for (const review of current.pending) {
+        const prior = current.jobs.find((job) => job.revision === review.revision);
+        const permitted = automaticRevision(review, current);
+        const freshRetry =
+          prior?.status === "blocked" &&
+          permitted &&
+          Date.parse(current.revisions[review.target]?.checkedAt ?? "") >
+            Date.parse(prior.approvedAt);
+        if (
+          review.kind !== "revision" ||
+          review.waitingReason ||
+          (prior && !freshRetry) ||
+          current.jobs.some(
+            (job) =>
+              job.kind === "revision" &&
+              job.target === review.target &&
+              ["approved", "submitting", "uncertain"].includes(job.status),
+          )
+        )
+          continue;
+        const job: Job = {
+          ...review,
+          status: permitted ? "approved" : "blocked",
+          ...(permitted ? {} : { problem: "prepare" }),
+          mode: "automatic-revision",
+          approvedAt: new Date().toISOString(),
+        };
+        save(job);
+        if (prior) current.jobs.splice(current.jobs.indexOf(prior), 1);
+        current.jobs.push(job);
+      }
+    }
     const enabled = {
       article: options.articles,
       revision: options.revisions,
@@ -542,7 +619,12 @@ export function publicReviews(options: Options) {
       .find((row) => row.status === "approved" && enabled[row.kind]);
     if (!job) return;
     if (
-      !current.pending.some((review) => review.revision === job.revision && !review.waitingReason)
+      !current.pending.some(
+        (review) =>
+          review.revision === job.revision &&
+          !review.waitingReason &&
+          (job.mode !== "automatic-revision" || automaticRevision(review, current)),
+      )
     ) {
       save({ ...job, status: "blocked", problem: "version" });
       return;
@@ -554,7 +636,17 @@ export function publicReviews(options: Options) {
         revision: "publish-revision",
         digest: "publish-digest",
       }[job.kind];
-      await options.execute(command, job.target, job.executorVersion ?? job.revision);
+      await options.execute(
+        job.kind === "revision" &&
+          (job.mode === "automatic-revision" ||
+            current.pending.some(
+              (review) => review.revision === job.revision && automaticRevision(review, current),
+            ))
+          ? "publish-auto-revision"
+          : command,
+        job.target,
+        job.executorVersion ?? job.revision,
+      );
     } catch (error) {
       const actual = snapshot();
       const hasIntent =
