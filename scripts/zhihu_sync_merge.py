@@ -60,9 +60,9 @@ def reconcile(request,project,body):
     if missing and (remote_changed or not request.get('allowSourceRemoval')):
         return conflict('sync_source_deletion_requires_review',missing)
     if not remote_changed:return {'direction':'local' if local_changed else 'none','changedNodeIds':sorted(changed)}
-    # A derived formula is presentation, never a RemNote math fragment. A
-    # concurrent editor change is safe only when the complete local projection,
-    # or its underlying label-free content, already matches the remote body.
+    # A derived formula is presentation, never a RemNote math fragment. Keep
+    # concurrent source edits fenced. With an unchanged source, the planner can
+    # verify the exact label rows and pull independent editor changes.
     if any(n.get('writingLabel') for n in [*base['nodes'],*local['nodes']]):
         try:
             rendered=prepare_layout(local['nodes'],ai_generated_tag_rem_id=local.get('aiGeneratedTagRemId'))['html']
@@ -76,7 +76,14 @@ def reconcile(request,project,body):
                 return {'direction':'local','changedNodeIds':sorted(changed)}
         except ValueError:
             pass
-        return conflict('sync_writing_label_remote_edit_requires_review')
+        if local_changed:
+            return conflict('sync_writing_label_remote_edit_requires_review')
+        try:
+            baseline_plan=project(base,before)
+            if baseline_plan['changes']:
+                return conflict('sync_writing_label_remote_edit_requires_review')
+        except ValueError:
+            return conflict('sync_writing_label_remote_edit_requires_review')
     if any(n.get('nestedDocumentRef') for n in [*base['nodes'],*local['nodes']]):return conflict('sync_nested_document_remote_edit_requires_review')
     if set(baseline)-set(actual):return conflict('sync_red_filter_and_remote_edit')
     if base.get('omittedBacklinkPortalRemIds') or local.get('omittedBacklinkPortalRemIds'):return conflict('sync_derived_backlink_remote_edit_requires_review')
