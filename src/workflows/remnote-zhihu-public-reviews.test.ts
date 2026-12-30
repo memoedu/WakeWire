@@ -10,7 +10,7 @@ afterEach(() => {
   for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(digestAutoPublishFrom?: string) {
+function fixture(digestAutoPublishFrom?: string, automaticRevisions = false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "public-review-"));
   directories.push(home);
   const source = {
@@ -53,6 +53,7 @@ function fixture(digestAutoPublishFrom?: string) {
     accountId: "author",
     articles: true,
     revisions: true,
+    automaticRevisions,
     digests: true,
     digestAutoPublishFrom,
     readState: () => state,
@@ -75,6 +76,91 @@ function fixture(digestAutoPublishFrom?: string) {
     }) satisfies ArticleReceipt;
   return { home, queue, execute, refresh, version, write, draft, state, receipt };
 }
+
+it("automatically submits only a verified original revision and keeps first publication awaiting approval", async () => {
+  const f = fixture(undefined, true);
+  const source = { ...f.draft.source, remId: "published-source" };
+  const version = "b".repeat(64);
+  const record = {
+    articleId: "33",
+    previewId: "44",
+    prepared: { title: "Revision" },
+    source,
+    expectedPublic: { id: "33", state: "published", author: { id: "author" } },
+    stage: "approved",
+    version,
+  };
+  f.state.receipts.push({ ...f.receipt("archived"), articleId: "33", source });
+  f.state.syncFeedback = {
+    updatedAt: "now",
+    phase: "sync",
+    issues: 0,
+    articles: [
+      {
+        articleId: "33",
+        sourceRemId: source.remId,
+        title: "Revision",
+        status: "revision-approved",
+        issues: [],
+        version,
+      },
+    ],
+  };
+  const write = () =>
+    f.write(path.join(f.home, "sync-state.json"), { revisions: { "33": record } });
+  write();
+  expect(f.queue.list().batches).toHaveLength(1);
+  f.execute.mockImplementationOnce(async () => {
+    record.stage = "completed";
+    write();
+  });
+  await f.queue.processApproved();
+  await f.queue.processApproved();
+  expect(f.execute.mock.calls).toEqual([["publish-auto-revision", "33", version]]);
+  expect(f.queue.list().batches).toHaveLength(1);
+  expect(f.queue.list().history[0]?.status).toBe("public");
+});
+
+it("never automatically replays a conflicted or uncertain revision", async () => {
+  const f = fixture(undefined, true);
+  const source = { ...f.draft.source, remId: "published-source" };
+  const version = "b".repeat(64);
+  f.state.receipts.push({ ...f.receipt("archived"), articleId: "33", source });
+  const feedback = {
+    articleId: "33",
+    sourceRemId: source.remId,
+    title: "Revision",
+    status: "revision-approved",
+    issues: ["conflict"],
+    version,
+  };
+  f.state.syncFeedback = { updatedAt: "now", phase: "sync", issues: 1, articles: [feedback] };
+  const record = {
+    articleId: "33",
+    previewId: "44",
+    prepared: { title: "Revision" },
+    source,
+    expectedPublic: { id: "33", state: "published", author: { id: "author" } },
+    stage: "approved",
+    version,
+  };
+  f.write(path.join(f.home, "sync-state.json"), { revisions: { "33": record } });
+  await f.queue.tick();
+  expect(f.execute).not.toHaveBeenCalled();
+  feedback.issues = [];
+  f.state.syncFeedback.issues = 0;
+  // A previously blocked version requires fault reconciliation. A new verified
+  // version can proceed independently under the standing edit authorization.
+  await f.queue.tick();
+  expect(f.execute).not.toHaveBeenCalled();
+  record.version = "c".repeat(64);
+  feedback.version = record.version;
+  f.write(path.join(f.home, "sync-state.json"), { revisions: { "33": record } });
+  await f.queue.tick();
+  await f.queue.tick();
+  expect(f.execute).toHaveBeenCalledTimes(1);
+  expect(f.queue.list().history[0]?.status).toBe("uncertain");
+});
 
 it("shows a safe publication blocker, permits a reviewed retry and hides the superseded failure", async () => {
   const f = fixture();

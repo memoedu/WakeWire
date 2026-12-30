@@ -352,6 +352,14 @@ export async function publishControlled(o){
    ['approved','published','submitting'].includes(selected.stage)&&selected.version===approval.version&&
    revisionVersion(cfg.accountId,selected)===approval.version&&slot==='manual:'+approval.version,'sync_exact_revision_required');
  }
+ if(o.automaticRevision){
+  const selected=sync.revisions?.[approval?.id];
+  const matches=state.receipts.filter(r=>r.articleId===approval?.id);
+  assert(selected&&matches.length===1&&['verified','archived'].includes(matches[0].stage)&&
+   matches[0].source.remId===selected.source.remId&&selected.previewId!==selected.articleId&&
+   String(selected.expectedPublic?.id)===selected.articleId&&selected.expectedPublic?.state==='published'&&
+   selected.expectedPublic?.author?.id===cfg.accountId,'sync_automatic_revision_binding_missing');
+ }
  sync.revisions??={};sync.updatedSlots??={};
  const primaryColumn=(revision)=>{
   const expected=acceptedColumns(revision.expectedPublic);
@@ -424,9 +432,17 @@ export async function publishControlled(o){
  };
  const result=()=>({updated,updates,...(sync.updatedSlots[slot]?.promotion?{promotionSlotConsumed:true}:{})});
  const feedback=()=>{
-  const active=Object.values(sync.revisions).filter(r=>!['completed','cancelled'].includes(r.stage)).map(r=>({articleId:r.articleId,sourceRemId:r.source?.remId,title:r.prepared?.title??'修订稿',status:r.issue?'blocked':r.stage==='approved'?'revision-approved':r.stage,issues:r.issue?[r.issue]:[],publicationSlot:r.slot,url:`https://zhuanlan.zhihu.com/p/${r.articleId}`,editorUrl:r.previewId?`https://zhuanlan.zhihu.com/p/${r.previewId}/edit`:undefined}));
-  const unresolved=(state.syncFeedback?.articles??[]).filter(r=>r.status==='blocked'&&!sync.revisions[r.articleId]);
-  const articles=[...unresolved,...active];state.syncFeedback={updatedAt:new Date().toISOString(),phase:'update',articles,issues:articles.filter(r=>r.status==='blocked').length};o.saveState();
+  const previous=new Map((state.syncFeedback?.articles??[]).map(row=>[row.articleId,row]));
+  for(const r of Object.values(sync.revisions)){
+   if(r.stage==='completed'&&updates.some(u=>u.id===r.articleId)){
+    previous.set(r.articleId,{articleId:r.articleId,sourceRemId:r.source.remId,title:r.prepared.title,status:'unchanged',issues:[],url:`https://zhuanlan.zhihu.com/p/${r.articleId}`});
+   }else if(!['completed','cancelled'].includes(r.stage)){
+    const old=previous.get(r.articleId);
+    const issues=[...new Set([...(r.articleId===approval?.id?[]:old?.issues??[]),...(r.issue?[r.issue]:[])])];
+    previous.set(r.articleId,{articleId:r.articleId,sourceRemId:r.source?.remId,title:r.prepared?.title??'修订稿',status:issues.length?'blocked':r.stage==='approved'?'revision-approved':r.stage,issues,version:r.version,publicationSlot:r.slot,url:`https://zhuanlan.zhihu.com/p/${r.articleId}`,editorUrl:r.previewId?`https://zhuanlan.zhihu.com/p/${r.previewId}/edit`:undefined});
+   }
+  }
+  const articles=[...previous.values()];state.syncFeedback={updatedAt:new Date().toISOString(),phase:'update',articles,issues:articles.filter(r=>r.issues.length).length};o.saveState();
  };
  for(const r of Object.values(sync.revisions))if((!approval||approval.id===r.articleId)&&['submitting','published'].includes(r.stage)){
   try{await finalize(r);}catch(error){
@@ -452,6 +468,12 @@ export async function publishControlled(o){
    await publisher.syncModel('assert-published',{before:revision.expectedPublic,article:current});
    const primary=primaryColumn(revision),expected=acceptedColumns(revision.expectedPublic);
    assert(same(acceptedColumns(current),expected)&&(expected.length ? expected.includes(primary) : !primary),'sync_revision_column_membership_changed');
+   if(o.automaticRevision){
+    const {sourceSnapshot}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+    const fresh=await readOnly(()=>sourceSnapshot(o.reader,revision.source));
+    assert(fresh.fingerprint===revision.source.fingerprint&&fresh.parentRemId===revision.source.parentRemId&&
+     fresh.nodes[0].title===revision.source.nodes[0].title,'sync_source_changed_before_automatic_revision');
+   }
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    revision.stage='submitting';revision.submittedSlot=slot;sync.updatedSlots[slot]={articleId:revision.articleId,at:new Date().toISOString(),...(revision.promotion?{promotion:true}:{})};o.saveSync();
    const result=await publisher.updatePublished({articleId:revision.articleId,previewId:revision.previewId,expectedPublic:revision.expectedPublic,expectedPreview:revision.preview,title:revision.prepared.title,html:revision.prepared.html,...(cfg.columnId?{}:{columnId:primary})});
@@ -490,14 +512,15 @@ export async function seedControlled(o){
 async function main(){
  const {ArticleRemNoteMcp,ZhihuPublisher,writingPalette}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
- const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision'].includes(action)&&path.isAbsolute(configFile));
+ const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision','publish-auto-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
  assert.equal(read(path.join(home,'run.lock')).pid,Number(parentPid));process.kill(Number(parentPid),0);
  const cfg=read(configFile),stateFile=path.join(home,'state.json'),syncFile=path.join(home,'sync-state.json');
  const state=read(stateFile),sync=fs.existsSync(syncFile)?read(syncFile):{version:2,articles:{},drafts:{}};sync.version=2;
  const atomic=(file,value)=>{const temp=file+`.${process.pid}.tmp`;const fd=fs.openSync(temp,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(temp,file);};
- const exact=action==='publish-revision'?/^([1-9]\d*):([a-f0-9]{64})$/u.exec(argument):null;
- if(action==='publish-revision')assert(exact&&cfg.unified&&cfg.controlledSync,'sync_exact_revision_required');
+ const automaticRevision=action==='publish-auto-revision';
+ const exact=action==='publish-revision'||automaticRevision?/^([1-9]\d*):([a-f0-9]{64})$/u.exec(argument):null;
+ if(action==='publish-revision'||automaticRevision)assert(exact&&cfg.unified&&cfg.controlledSync,'sync_exact_revision_required');
  const approval=exact?{id:exact[1],version:exact[2]}:undefined;
  const slot=approval?'manual:'+approval.version:argument;
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
@@ -510,13 +533,13 @@ reader.editableTagContent=cfg.editableTagContent;
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  if(action==='audit')publisher.referenceReader=reader;
- const options={cfg,state,sync,publisher,reader,slot,approval,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+ const options={cfg,state,sync,publisher,reader,slot,approval,automaticRevision,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit'){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(action==='audit'||automaticRevision){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){
