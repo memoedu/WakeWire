@@ -747,28 +747,32 @@ describe("RemNote to Zhihu publishing", () => {
     await expect(runArticles(f.options)).rejects.toThrow("source changed");
     expect(f.posts()).toBe(0);
   });
-  it("omits only a verified direct self-backlink view while retaining the article's physical text", async () => {
-    const f = fixture();
-    f.nodes.set("query", {
-      remId: "query",
-      title: "query:[[first]]",
-      remType: "portal",
-      parentRemId: "one",
-    });
-    f.nodes.set("result", {
-      remId: "result",
-      title: "virtual result",
-      remType: "portal",
-      parentRemId: "query",
-    });
-    f.remnote.isDerivedBacklinkPortal = async (portal, article) =>
-      portal === "query" && article === "one";
-    const source = await snapshotArticle(f.remnote, "one");
-    expect(source.omittedBacklinkPortalRemIds).toEqual(["query"]);
-    expect(source.nodes.map((node) => node.remId)).toEqual(["one", "child"]);
-    f.remnote.isDerivedBacklinkPortal = async () => false;
-    await expect(snapshotArticle(f.remnote, "one")).rejects.toThrow("portal");
-  });
+  it.each(["document", "text", "concept", "descriptor", "dailyDocument"])(
+    "omits only a verified direct self-backlink view in a %s article while retaining its physical text",
+    async (remType) => {
+      const f = fixture();
+      (f.nodes.get("one") as ArticleRem).remType = remType;
+      f.nodes.set("query", {
+        remId: "query",
+        title: "query:[[first]]",
+        remType: "portal",
+        parentRemId: "one",
+      });
+      f.nodes.set("result", {
+        remId: "result",
+        title: "virtual result",
+        remType: "portal",
+        parentRemId: "query",
+      });
+      f.remnote.isDerivedBacklinkPortal = async (portal, article) =>
+        portal === "query" && article === "one";
+      const source = await snapshotArticle(f.remnote, "one");
+      expect(source.omittedBacklinkPortalRemIds).toEqual(["query"]);
+      expect(source.nodes.map((node) => node.remId)).toEqual(["one", "child"]);
+      f.remnote.isDerivedBacklinkPortal = async () => false;
+      await expect(snapshotArticle(f.remnote, "one")).rejects.toThrow("portal");
+    },
+  );
 
   it("ignores query portals even when marked", async () => {
     const f = taggedFixture();

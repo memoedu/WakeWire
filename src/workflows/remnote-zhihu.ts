@@ -855,7 +855,7 @@ export async function snapshotArticle(
     if (parent && node.parentRemId !== parent) throw new Error("article subtree moved during scan");
     if (
       depth === 1 &&
-      nodes[0]?.remType === "document" &&
+      (nodes[0]?.remType === "document" || columnRootType(nodes[0]?.remType)) &&
       node.remType === "portal" &&
       !node.media?.length &&
       (await remnote.isDerivedBacklinkPortal?.(id, remId))
