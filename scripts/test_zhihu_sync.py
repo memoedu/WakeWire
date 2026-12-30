@@ -11,6 +11,31 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_blog_index_and_article_are_distinct_receipted_links(self):
+        from urllib.parse import quote
+        from zhihu_sync import adapter
+        text = '因平台功能受限，无法展现全部富文本效果，如需更优的阅读体验，可移步我的个人博客浏览同一篇目'
+        index = 'https://example.org/blog/'
+        href = index + 'r-61#node-r-62'
+        footer = dict(text=text, href=href)
+        body = '<p>正文</p>'
+        line = adapter.blog_footer_html(footer)
+        self.assertEqual(line, '<p>' + text.replace('个人博客', f'<a href="{index}">个人博客</a>')
+                         .replace('同一篇目', f'<a href="{href}">同一篇目</a>') + '</p>')
+        result = adapter.finish_prepared({'html':body}, None, [], None, blog_footer=footer)
+        self.assertEqual(result['html'], body + line)
+        wrapped = line
+        for url in [index, href]:
+            wrapped = wrapped.replace(f'href="{url}"', 'rel="nofollow" href="https://link.zhihu.com/?target=' +
+                                      quote(url, safe='') + '"')
+        self.assertEqual(adapter.split_blog_footer(body + wrapped, footer), (body, wrapped))
+        for tampered in [line.replace(index, 'https://other.example/blog/', 1), line.replace(href, index),
+                         line.replace('浏览', '转向'), line.replace('个人博客', '同一篇目'), line + body,
+                         line.replace('<a ', '<a href="https://example.org/" ', 1)]:
+            with self.assertRaisesRegex(ValueError, 'sync_blog_footer_changed'):
+                adapter.split_blog_footer(body + tampered, footer)
+        self.assertEqual(adapter.split_blog_footer(body + line, None), (body + line, ''))
+
     def test_declaration_is_reviewed_metadata_and_never_pulled_into_source(self):
         from zhihu_sync import adapter
         base, _ = fixture()

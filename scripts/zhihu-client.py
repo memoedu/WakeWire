@@ -67,12 +67,26 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, mentio
                            declaration=nodes[0].get('declaration', {}).get('text'))
 
 
-def blog_footer_html(footer):
+def blog_footer_parts(footer):
+    """Read old receipts verbatim. Both new destinations share the audited origin."""
     href = footer.get("href", "")
-    if (footer.get("text") != "在我的 Blog 上阅读" or
-            not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/blog/r-(?:[a-f0-9]{2})+#node-r-(?:[a-f0-9]{2})+", href)):
+    if not isinstance(href, str) or not re.fullmatch(
+            r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/blog/r-(?:[a-f0-9]{2})+#node-r-(?:[a-f0-9]{2})+", href):
         raise ValueError("article_blog_footer_invalid")
-    return '<p><a href="' + escape(href, quote=True) + '">' + footer["text"] + '</a></p>'
+    text = footer.get("text")
+    if text == "在我的 Blog 上阅读":
+        return [(text, href)]
+    if text != "因平台功能受限，无法展现全部富文本效果，如需更优的阅读体验，可移步我的个人博客浏览同一篇目":
+        raise ValueError("article_blog_footer_invalid")
+    prefix, middle = text.removesuffix("同一篇目").split("个人博客")
+    return [(prefix, None), ("个人博客", href.partition("/blog/")[0] + "/blog/"),
+            (middle, None), ("同一篇目", href)]
+
+
+def blog_footer_html(footer):
+    parts = blog_footer_parts(footer)
+    return "<p>" + "".join('<a href="' + escape(url, quote=True) + '">' + escape(text) + '</a>'
+                           if url else escape(text) for text, url in parts) + "</p>"
 
 
 def split_blog_footer(html, footer):
@@ -80,12 +94,16 @@ def split_blog_footer(html, footer):
     # Never discard an author link by its visible text alone.
     if not footer:
         return html, ""
-    blog_footer_html(footer)
-    match = re.search(r"""<p(?:\s[^>]*)?>\s*<a\s+([^>]*)>在我的 Blog 上阅读</a>\s*</p>\s*\Z""", html, re.I)
-    hrefs = re.findall(r"""(?:^|\s)href\s*=\s*(['"])(.*?)\1""", match[1], re.I) if match else []
-    if (not match or len(hrefs) != 1 or canonical_link(unescape(hrefs[0][1])) != footer["href"]
-            or footer["text"] not in match[0]):
+    parts = blog_footer_parts(footer)
+    pattern = "".join(r"<a\s+([^>]*)>" + re.escape(text) + "</a>" if url else re.escape(text)
+                      for text, url in parts)
+    match = re.search(r"<p(?:\s[^>]*)?>\s*" + pattern + r"\s*</p>\s*\Z", html, re.I)
+    if not match:
         raise ValueError("sync_blog_footer_changed")
+    for attributes, expected in zip(match.groups(), (url for _, url in parts if url)):
+        hrefs = re.findall(r"""(?:^|\s)href\s*=\s*(['"])(.*?)\1""", attributes, re.I)
+        if len(hrefs) != 1 or canonical_link(unescape(hrefs[0][1])) != expected:
+            raise ValueError("sync_blog_footer_changed")
     return html[:match.start()], match[0]
 
 
