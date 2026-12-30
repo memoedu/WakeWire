@@ -56,6 +56,14 @@ describe('controlled article sync ownership and recovery',()=>{
   expect((await publishControlled(o)).updated).toBe(1);
   expect(o.calls.update).toBe(1);expect(o.state.syncFeedback.articles[0].status).toBe('unchanged');
  });
+ it('accepts the normal archive marker removal while checking an already published revision',async()=>{
+  const o=await fixture();o.cfg.unified={articlesEnabled:true};
+  o.nodes.get('root').title='%Original title';
+  await auditControlled(o);const row=o.sync.revisions['123'];
+  o.approval={id:'123',version:row.version};o.slot='manual:'+row.version;o.currentSlot=()=>o.slot;o.automaticRevision=true;
+  o.nodes.get('root').title='Original title';
+  expect((await publishControlled(o)).updated).toBe(1);expect(o.calls.update).toBe(1);
+ });
  it('refreshes a known preview for a writing label without publishing or writing source notes',async()=>{
   const o=await fixture();
   expect((await auditControlled(o)).issues).toBe(0);
