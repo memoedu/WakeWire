@@ -471,10 +471,12 @@ export async function publishControlled(o){
    const primary=primaryColumn(revision),expected=acceptedColumns(revision.expectedPublic);
    assert(same(acceptedColumns(current),expected)&&(expected.length ? expected.includes(primary) : !primary),'sync_revision_column_membership_changed');
    if(o.automaticRevision){
-    const {sourceSnapshot}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+    const {sourceSnapshot,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
     const fresh=await readOnly(()=>sourceSnapshot(o.reader,revision.source));
+    const frozenTitle=revision.source.nodes[0].title,liveTitle=fresh.nodes[0].title;
+    const archivedMarkerCleared=!revision.promotion&&Boolean(articleMarker(frozenTitle))&&!articleMarker(liveTitle);
     assert(fresh.fingerprint===revision.source.fingerprint&&fresh.parentRemId===revision.source.parentRemId&&
-     fresh.nodes[0].title===revision.source.nodes[0].title,'sync_source_changed_before_automatic_revision');
+     (liveTitle===frozenTitle||archivedMarkerCleared),'sync_source_changed_before_automatic_revision');
    }
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    revision.stage='submitting';revision.submittedSlot=slot;sync.updatedSlots[slot]={articleId:revision.articleId,at:new Date().toISOString(),...(revision.promotion?{promotion:true}:{})};o.saveSync();
