@@ -68,8 +68,6 @@ def split_declaration(html, expected, dated):
     return html[:start] + html[end:]
 
 def article_plan(source,article,split=body):
-    if any(node.get('writingLabel') for node in source['nodes']):
-        raise ValueError('sync_writing_label_remote_edit_requires_review')
     html,footer=split(article)
     plan=plan_article(source,html)
     root=source['nodes'][0]
