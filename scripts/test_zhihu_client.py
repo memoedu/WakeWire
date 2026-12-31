@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zhihu_cli.client import ZhihuClient
 import zhihu_series_reader as series_reader
-from zhihu_article_diagrams import diagram_source, image_html, diagram_images
+from zhihu_article_diagrams import diagram_source, image_html, diagram_images, native_image_blocks
 from zhihu_outline_overflow import overflow_spaces
 
 spec = importlib.util.spec_from_file_location("zhihu_adapter", Path(__file__).with_name("zhihu-client.py"))
@@ -20,6 +20,26 @@ spec.loader.exec_module(adapter)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_native_image_block_preserves_source_caption_and_original_bytes(self):
+        import hashlib
+        from PIL import Image
+        with TemporaryDirectory() as directory:
+            temporary = Path(directory) / 'source.png'
+            Image.new('RGB', (2, 3), 'white').save(temporary)
+            sha = hashlib.sha256(temporary.read_bytes()).hexdigest()
+            file = temporary.with_name(sha + '.png')
+            temporary.rename(file)
+            nodes = [{'depth': 0, 'text': '文章'}, {'depth': 1, 'text': '这是一段包含原始图片的正文内容。'},
+                     {'depth': 2, 'text': '图片', 'remId': 'image', 'nativeImage': {
+                         'file': str(file), 'sha256': sha, 'alt': '图片', 'mimeType': 'image/png'}},
+                     {'depth': 3, 'text': '原始图片说明', 'remId': 'caption', 'richText': [{'text': '原始图片说明'}]}]
+            blocks = native_image_blocks(nodes, 'local', None, None)
+            layout = adapter.prepare(nodes, diagrams=blocks)
+            self.assertIn('data-caption="原始图片说明"', layout['html'])
+            self.assertEqual(layout['html'].count('原始图片说明'), 1)
+            self.assertEqual(layout['html'].count('<figure>'), 1)
+            self.assertEqual(hashlib.sha256(file.read_bytes()).hexdigest(), sha)
+
     def test_pending_writing_label_replaces_only_native_prefix(self):
         from copy import deepcopy
         label = r'\color{#7040a0}{\text{AI 待办}}'
