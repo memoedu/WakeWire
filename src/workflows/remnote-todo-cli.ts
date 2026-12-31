@@ -209,19 +209,21 @@ export class RemNoteMcp implements RemNoteReader {
   async close(): Promise<void> {
     await this.client.close();
   }
-  protected async call(name: string, args: Record<string, unknown>): Promise<unknown> {
+  protected async call(name: string, args: Record<string, unknown>, raw = false): Promise<unknown> {
     const read = [
       "remnote_list_children",
       "remnote_read_note",
       "remnote_status",
       "bulk_import_status",
+      "remnote_get_media",
     ].includes(name);
     for (let attempt = 0; ; attempt++) {
       try {
-        return unwrap(
-          await this.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }),
-          read,
-        );
+        const result = await this.client.callTool({ name, arguments: args }, undefined, {
+          timeout: 60_000,
+        });
+        const metadata = unwrap(result, read);
+        return raw ? result : metadata;
       } catch (error) {
         const message = error instanceof Error ? error.message : "MCP request failed";
         if (

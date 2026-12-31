@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -9,6 +10,7 @@ import { RemNoteMcp, UnsafeLinkReadError } from "./remnote-todo-cli.js";
 import {
   type ArticleBinding,
   type ArticleDraft,
+  type ArticleImage,
   type ArticleNode,
   type ArticlePublisher,
   type ArticleReader,
@@ -291,6 +293,107 @@ const ArticleRemSchema = z.object({
 
 /** Article-only tag extension; the existing command adapter remains unchanged. */
 export class ArticleRemNoteMcp extends RemNoteMcp implements ArticleReader {
+  async nativeImage(node: ArticleRem): Promise<ArticleImage> {
+    const media = z
+      .object({
+        mediaId: z.string(),
+        kind: z.literal("image"),
+        field: z.literal("text"),
+        elementIndex: z.literal(0),
+        imageIndex: z.literal(0),
+        source: z.literal("remnote_managed_local"),
+        title: z.string().optional(),
+      })
+      .parse(node.media?.[0]);
+    if (node.remType !== "text" || node.media?.length !== 1 || node.inlineRefs?.length)
+      throw Error("article_native_image_must_be_standalone");
+    const snapshot = z
+      .object({
+        nodes: z.array(
+          z.object({
+            remId: z.string(),
+            nativeSnapshot: z.object({
+              text: z.array(z.unknown()),
+              backText: z.array(z.unknown()).nullable(),
+            }),
+          }),
+        ),
+      })
+      .parse(await this.call("personalwebsite_nodes", { remIds: [node.remId] }));
+    const actual = snapshot.nodes[0];
+    const atom = actual?.nativeSnapshot.text[0] as { i?: string; url?: string } | undefined;
+    if (
+      snapshot.nodes.length !== 1 ||
+      actual?.remId !== node.remId ||
+      actual.nativeSnapshot.text.length !== 1 ||
+      actual.nativeSnapshot.backText?.length ||
+      atom?.i !== "i" ||
+      !atom.url?.startsWith("%LOCAL_FILE%")
+    )
+      throw Error("article_native_image_must_be_standalone");
+    const response = z
+      .object({
+        structuredContent: z.object({
+          remId: z.string(),
+          field: z.literal("text"),
+          mediaId: z.string(),
+          source: z.literal("remnote_managed_local"),
+          mimeType: z.string(),
+          sizeBytes: z.number().int().positive(),
+        }),
+        content: z.array(
+          z.object({
+            type: z.string(),
+            data: z.string().optional(),
+            mimeType: z.string().optional(),
+          }),
+        ),
+      })
+      .parse(
+        await this.call(
+          "remnote_get_media",
+          {
+            remId: node.remId,
+            field: media.field,
+            mediaId: media.mediaId,
+            maxInlineBytes: 10 * 1024 * 1024,
+          },
+          true,
+        ),
+      );
+    const info = response.structuredContent,
+      blocks = response.content.filter((block) => block.type === "image");
+    const block = blocks[0];
+    if (
+      info.remId !== node.remId ||
+      info.mediaId !== media.mediaId ||
+      blocks.length !== 1 ||
+      !block?.data ||
+      block.mimeType !== info.mimeType
+    )
+      throw Error("article_native_image_identity_changed");
+    const bytes = Buffer.from(block.data, "base64");
+    if (bytes.length !== info.sizeBytes) throw Error("article_native_image_bytes_incomplete");
+    const ext = new Map([
+      ["image/png", ".png"],
+      ["image/jpeg", ".jpg"],
+      ["image/gif", ".gif"],
+      ["image/webp", ".webp"],
+    ]).get(info.mimeType);
+    if (!ext) throw Error("article_native_image_type_unsupported");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const directory =
+      process.platform === "win32"
+        ? "D:/AppData/RemNotePublishing/native-images"
+        : path.join(homedir(), "Agent/AppData/RemNotePublishing/native-images");
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, sha256 + ext);
+    if (fs.existsSync(file)) {
+      if (createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== sha256)
+        throw Error("article_native_image_cache_changed");
+    } else fs.writeFileSync(file, bytes, { flag: "wx" });
+    return { file, sha256, mimeType: info.mimeType, alt: media.title || node.title || "插图" };
+  }
   declarationTagRemIds?: string[] | undefined;
   editableTagContent?: boolean | undefined;
   async referenceTitle(
@@ -1068,9 +1171,8 @@ export class ZhihuPublisher implements ArticlePublisher {
         : {}),
       ...(this.config.mentionBindings ? { mentionBindings: this.config.mentionBindings } : {}),
       ...(this.config.layoutWorker ? { layoutWorker: this.config.layoutWorker } : {}),
-      ...(this.config.diagrams
-        ? { diagrams: this.config.diagrams, diagramMode: this.diagramMode }
-        : {}),
+      diagramMode: this.diagramMode,
+      ...(this.config.diagrams ? { diagrams: this.config.diagrams } : {}),
     });
     return Object.assign(
       result,

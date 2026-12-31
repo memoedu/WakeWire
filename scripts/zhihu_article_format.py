@@ -565,6 +565,8 @@ def prepare(nodes, first_published_at=None, ai_generated_tag_rem_id=None, diagra
     root = {"text": root_text, "children": [], "ai": tagged(nodes[0])}
     stack = [root]
     for node in nodes[1:]:
+        if node.get('nativeCaption'):
+            continue
         depth = node["depth"]
         if not 1 <= depth <= len(stack):
             raise ValueError("article_outline_depth")
