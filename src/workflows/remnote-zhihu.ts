@@ -548,7 +548,9 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
           n.inlineRefs ?? [],
           // Native display dimensions arrive asynchronously and are not source image bytes.
           n.nativeImage ? [] : (n.media ?? []),
-          ...(n.nativeImage ? [["native-image", n.nativeImage.sha256, n.nativeImage.mimeType]] : []),
+          ...(n.nativeImage
+            ? [["native-image", n.nativeImage.sha256, n.nativeImage.mimeType]]
+            : []),
           ...(aiGeneratedTagRemId ? [!n.nestedDocumentRef && hasTag(n, aiGeneratedTagRemId)] : []),
           ...(n.richText && index > 0 && !n.nestedDocumentRef ? [n.richText] : []),
           ...(index === 0 && n.richText?.some((run) => "remLinkTargetId" in run)
@@ -873,15 +875,21 @@ export async function snapshotArticle(
       omittedBacklinkPortalRemIds.push(id);
       return;
     }
-    const nativeImage = depth > 0 && node.media?.length && remnote.nativeImage
-      ? await remnote.nativeImage(node) : undefined;
-    const richText = !nativeImage && nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
+    const nativeImage =
+      depth > 0 && node.media?.length && remnote.nativeImage
+        ? await remnote.nativeImage(node)
+        : undefined;
+    const richText =
+      !nativeImage && nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
     if (richText === null) {
       if (depth === 0) throw new RedArticleTitle("red foreground in article title");
       omittedRedRemIds.push(id);
       return;
     }
-    if (node.remType === "portal" || (!nativeImage && (node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title))))
+    if (
+      node.remType === "portal" ||
+      (!nativeImage && (node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title)))
+    )
       throw new Error("article contains media or portal; manual handling required");
     const nested =
       splitNestedDocuments &&
