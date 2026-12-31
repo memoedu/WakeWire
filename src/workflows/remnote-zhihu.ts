@@ -23,6 +23,7 @@ export interface ColumnDocument {
   title: string;
 }
 export interface ArticleReader extends RemNoteReader {
+  nativeImage?(node: ArticleRem): Promise<ArticleImage>;
   declarationTagRemIds?: string[] | undefined;
   editableTagContent?: boolean | undefined;
   writingPalette?: ReadonlyMap<string, string> | undefined;
@@ -51,7 +52,14 @@ export interface ArticleReader extends RemNoteReader {
   }>;
   updateTags?(remId: string, add: string[], remove: string[]): Promise<void>;
 }
+export interface ArticleImage {
+  file: string;
+  sha256: string;
+  mimeType: string;
+  alt: string;
+}
 export interface ArticleNode extends ArticleRem {
+  nativeImage?: ArticleImage;
   declaration?: { tagRemId: string; text: string };
   writingLabel?: string;
   writingTodo?: true;
@@ -538,7 +546,11 @@ function fingerprint(nodes: ArticleNode[], aiGeneratedTagRemId?: string): string
           n.text,
           n.depth,
           n.inlineRefs ?? [],
-          n.media ?? [],
+          // Native display dimensions arrive asynchronously and are not source image bytes.
+          n.nativeImage ? [] : (n.media ?? []),
+          ...(n.nativeImage
+            ? [["native-image", n.nativeImage.sha256, n.nativeImage.mimeType]]
+            : []),
           ...(aiGeneratedTagRemId ? [!n.nestedDocumentRef && hasTag(n, aiGeneratedTagRemId)] : []),
           ...(n.richText && index > 0 && !n.nestedDocumentRef ? [n.richText] : []),
           ...(index === 0 && n.richText?.some((run) => "remLinkTargetId" in run)
@@ -836,13 +848,21 @@ export async function snapshotArticle(
       omittedBacklinkPortalRemIds.push(id);
       return;
     }
-    const richText = nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
+    const nativeImage =
+      depth > 0 && node.media?.length && remnote.nativeImage
+        ? await remnote.nativeImage(node)
+        : undefined;
+    const richText =
+      !nativeImage && nativeRichText && remnote.richText ? await remnote.richText(id) : undefined;
     if (richText === null) {
       if (depth === 0) throw new RedArticleTitle("red foreground in article title");
       omittedRedRemIds.push(id);
       return;
     }
-    if (node.remType === "portal" || node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title))
+    if (
+      node.remType === "portal" ||
+      (!nativeImage && (node.media?.length || /!\[|<img\b|<video\b/iu.test(node.title)))
+    )
       throw new Error("article contains media or portal; manual handling required");
     const nested =
       splitNestedDocuments &&
@@ -858,6 +878,7 @@ export async function snapshotArticle(
     );
     nodes.push({
       ...node,
+      ...(nativeImage ? { nativeImage } : {}),
       ...(writingLabel ? { writingLabel } : {}),
       ...(nested ? { nestedDocumentRef: true } : {}),
       depth,
