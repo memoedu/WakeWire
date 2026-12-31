@@ -219,7 +219,9 @@ export class RemNoteMcp implements RemNoteReader {
     ].includes(name);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await this.client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 });
+        const result = await this.client.callTool({ name, arguments: args }, undefined, {
+          timeout: 60_000,
+        });
         const metadata = unwrap(result, read);
         return raw ? result : metadata;
       } catch (error) {
