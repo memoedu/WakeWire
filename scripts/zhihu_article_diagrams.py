@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -42,7 +43,7 @@ def diagram_source(node):
 def image_identity(url):
     parsed = urlsplit(url)
     basename = parsed.path.rsplit("/", 1)[-1]
-    if parsed.scheme == "file" and not parsed.netloc and re.fullmatch(r"[a-f0-9]{64}\.png", basename):
+    if parsed.scheme == "file" and not parsed.netloc and re.fullmatch(r"[a-f0-9]{64}\.(?:png|jpg|gif|webp)", basename):
         return basename
     if parsed.scheme != "https" or (parsed.netloc != "pic-private.zhihu.com" and not re.fullmatch(r"pic[a-z0-9]*\.zhimg\.com", parsed.netloc)):
         raise ValueError("article_image_host_unsupported")
@@ -54,7 +55,7 @@ def image_identity(url):
 
 def image_html(info):
     image_identity(info["src"])
-    attributes = {"src": info["src"], "alt": "Mermaid 图", "data-size": "normal", "data-caption": ""}
+    attributes = {"src": info["src"], "alt": info.get("alt", "Mermaid 图"), "data-size": "normal", "data-caption": info.get("caption", "")}
     for key, native in (("width", "data-rawwidth"), ("height", "data-rawheight")):
         if info.get(key):
             attributes[native] = str(int(info[key]))
@@ -65,6 +66,58 @@ def image_html(info):
     if info.get("watermark"):
         attributes["data-watermark"] = str(info["watermark"])
     return "<figure><img " + " ".join(f'{key}="{escape(value, quote=True)}"' for key, value in attributes.items()) + "/></figure>"
+
+
+def native_image_blocks(nodes, mode, upload, read):
+    """Retain source image positions and original bytes; bind simple direct child captions."""
+    result = {}
+    for index, node in enumerate(nodes):
+        image = node.get('nativeImage')
+        if not image:
+            continue
+        file = Path(image['file'])
+        if not file.is_absolute() or hashlib.sha256(file.read_bytes()).hexdigest() != image['sha256']:
+            raise ValueError('article_native_image_bytes_changed')
+        if file.stem != image['sha256'] or file.suffix not in ('.png', '.jpg', '.gif', '.webp'):
+            raise ValueError('article_native_image_file_invalid')
+        children = []
+        for child in nodes[index+1:]:
+            if child['depth'] <= node['depth']:
+                break
+            children.append(child)
+        simple = bool(children) and all(child['depth'] == node['depth']+1 and child.get('text', '').strip()
+            and not any(child.get(k) for k in ('nativeImage', 'media', 'inlineRefs', 'tags', 'writingLabel', 'writingTodo'))
+            and all(set(run) == {'text'} for run in child.get('richText', [])) for child in children)
+        caption = '\n'.join(child['text'] for child in children) if simple else ''
+        if simple:
+            for child in children:
+                child['nativeCaption'] = True
+        cache = file.with_suffix(file.suffix + '.zhihu.json')
+        if mode == 'local':
+            from PIL import Image
+            with Image.open(file) as original:
+                width, height = original.size
+            info = {'src': file.as_uri(), 'width': width, 'height': height}
+        elif cache.is_file():
+            saved = json.loads(cache.read_text(encoding='utf-8'))
+            info = read(saved['imageId'])
+            if image_identity(info['src']) != saved['identity']:
+                raise ValueError('article_native_image_identity_changed')
+            info.update(width=saved['width'], height=saved['height'])
+        else:
+            if mode != 'upload':
+                raise ValueError('article_native_image_media_not_frozen')
+            info = upload(str(file))
+            saved = {key: info[key] for key in ('imageId', 'width', 'height')}
+            saved['identity'] = image_identity(info['src'])
+            temp = cache.with_suffix(cache.suffix + f'.{os.getpid()}.tmp')
+            temp.write_text(json.dumps(saved), encoding='utf-8')
+            temp.replace(cache)
+        result[node['remId']] = image_html({**info, 'alt': image['alt'], 'caption': caption})
+        if mode != 'local':
+            # The official image status endpoint can throttle consecutive reads.
+            time.sleep(2)
+    return result
 
 
 def run_diagram_renderer(runtime, diagram, output):

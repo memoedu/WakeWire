@@ -15,7 +15,7 @@ from urllib.parse import quote, urlparse
 from requests.cookies import create_cookie
 from PIL import Image
 from zhihu_cli.client import ZHIHU_IMAGE_API, ZhihuClient
-from zhihu_article_diagrams import diagram_images
+from zhihu_article_diagrams import diagram_images, native_image_blocks
 from zhihu_layout_worker import compute_layout, render_worker_diagram
 from zhihu_series_reader import read_native_series, remote_series
 from zhihu_article_format import (
@@ -257,8 +257,8 @@ def upload_article_image(client, filename):
     data = file.read_bytes()
     with Image.open(file) as image:
         width, height = image.size
-        if image.format != "PNG" or width < 1 or height < 1:
-            raise ValueError("article_image_invalid_png")
+        if image.format not in ("PNG", "JPEG", "GIF", "WEBP") or width < 1 or height < 1:
+            raise ValueError("article_image_invalid_format")
     registered = client._session.post(ZHIHU_IMAGE_API, json={
         "image_hash": hashlib.md5(data, usedforsecurity=False).hexdigest(), "source": "article",
     }, timeout=15)
@@ -604,6 +604,9 @@ def _main(request):
             diagrams = diagram_images(request["nodes"], request.get("diagrams"), request.get("diagramMode", "cache"),
                                       lambda path: upload_article_image(checked_client(), path),
                                       lambda image_id: read_article_image(checked_client(), image_id), render_remote)
+            diagrams.update(native_image_blocks(request['nodes'], request.get('diagramMode', 'cache'),
+                lambda path: upload_article_image(checked_client(), path),
+                lambda image_id: read_article_image(checked_client(), image_id)))
             base, execution = compute_layout(request["nodes"], request.get("firstPublishedAt"),
                                              request.get("aiGeneratedTagRemId"), diagrams, worker)
             names = mention_names(base["html"])
