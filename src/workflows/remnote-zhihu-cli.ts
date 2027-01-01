@@ -1858,6 +1858,16 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
           }
           if (prior.status !== "blocked")
             throw Error("targeted audit requires an unresolved first-draft review");
+          if (
+            config.controlledSync &&
+            state.syncFeedback?.articles.some(
+              (row) =>
+                row.sourceRemId === sourceRemId &&
+                row.issues.includes("sync_pending_operation_requires_review"),
+            )
+          ) {
+            await controlledHook("recover-draft", configFile, state, sourceRemId);
+          }
           const result = await auditArticles({
             ...shared,
             now,

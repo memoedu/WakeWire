@@ -15,6 +15,28 @@ function acceptedColumns(article){
 function matchesReceiptColumns(actual,receipt,legacyColumn){
  return receipt?.columnIds ? same([...actual].sort(),[...receipt.columnIds].sort()) : actual.includes(legacyColumn);
 }
+async function recoverDraftWrite(o,item,operation,planned,readOnly){
+ const {sync,publisher,cfg}=o,{source,prepared}=operation,draft=item.draft;
+ const base=sync.drafts[source.remId];
+ assert(draft&&base&&source.remId===draft.source.remId&&base.draftId===item.id,'sync_pending_operation_requires_review');
+ assert((draft.source.fingerprint===base.sourceBaseline.fingerprint||draft.source.fingerprint===source.fingerprint)&&
+  planned?.fingerprint===source.fingerprint&&planned.parentRemId===source.parentRemId&&
+  planned.nodes[0].title===source.nodes[0].title&&
+  ['columnParent','columnTargets','archiveBinding','tagTrigger','nestedParentRemId'].every(key=>same(planned[key],source[key])),
+  'sync_pending_operation_requires_review');
+ const cloud=await readOnly(()=>publisher.readDraft(item.id));
+ assert(cloud.id===item.id&&cloud.authorId===cfg.accountId&&cloud.state==='draft'&&atom(cloud,prepared),'sync_pending_operation_requires_review');
+ const raw=await readOnly(()=>publisher.syncModel('read-article',{id:item.id,draft:true}));
+ assert(String(raw.id)===item.id&&raw.author?.id===cfg.accountId&&raw.state==='draft'&&!raw.content_need_truncated&&
+  atom(await publisher.syncModel('view',{article:raw}),prepared),'sync_pending_operation_requires_review');
+ const seriesLabel=operation.seriesLabel??base.seriesLabel;
+ if(!prepared.referenceVersion)delete draft.referenceVersion;
+ if(prepared.nestedLinksReady===undefined)delete draft.nestedLinksReady;
+ Object.assign(draft,prepared,{source,seriesLabel,status:'review',reviewMode:'automatic'});o.saveState();
+ sync.drafts[source.remId]={referenceVersion:prepared.referenceVersion,draftId:item.id,sourceBaseline:source,articleBaseline:raw,cloudBaseline:cloud,seriesLabel,
+  projectionPolicyVersion:operation.projectionPolicyVersion??base.projectionPolicyVersion};
+ delete sync.operations[item.id];o.saveSync();
+}
 /** Bounded retry is used only for reads, never for a native write or publication. */
 export async function retrySyncRead(read,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
  for(let attempt=0;attempt<2;attempt++){
@@ -48,14 +70,16 @@ export async function auditControlled(o){
  const eligible=new Set(plannedSources.keys());
  const promotions=new Map(scan.promotions.map(s=>[s.remId,s]));
  const completed=new Set(state.receipts.map(r=>r.source.remId));
- const entries=[...state.receipts.filter(r=>(!r.legacyArchived||cfg.unified)&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
+ const allEntries=[...state.receipts.filter(r=>(!r.legacyArchived||cfg.unified)&&['verified','archived'].includes(r.stage)).map(r=>({id:r.articleId,source:r.source,published:true,receipt:r})),
   ...(state.drafts??[]).filter(d=>d.draftId&&d.status!=='published'&&!completed.has(d.source.remId)&&d.reviewMode==='automatic'&&eligible.has(d.source.remId)).map(d=>({id:d.draftId,source:d.source,published:false,draft:d}))]
   .filter(item=>!o.promotionsOnly||(item.published&&isPublicationDraft(item.source)));
+ const entries=o.sourceRemId?allEntries.filter(item=>!item.published&&item.source.remId===o.sourceRemId):allEntries;
+ if(o.sourceRemId&&entries.length!==1)throw Error('sync_targeted_recovery_source_missing');
  const interrupted=entries.findIndex(item=>item.id===sync.auditCursor);
  if(interrupted>=0)entries.push(...entries.splice(0,interrupted+1));
- const entryIds=new Set(entries.map(item=>item.id));
- const partialReports=new Map((state.syncFeedback?.articles??[]).filter(row=>entryIds.has(row.articleId)).map(row=>[row.articleId,row]));
- if(cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
+ const entryIds=new Set(allEntries.map(item=>item.id));
+ const partialReports=new Map((state.syncFeedback?.articles??[]).filter(row=>o.sourceRemId||entryIds.has(row.articleId)).map(row=>[row.articleId,row]));
+ if(!o.sourceRemId&&cfg.articlePropertyTags&&cfg.articlePropertyTags.pinWritesEnabled!==false){
   try{
    const tagged=await readOnly(()=>reader.tagged(cfg.articlePropertyTags.pinned));
    o.multiplePinTags=Boolean(tagged.truncated||tagged.hasMore||tagged.results.filter(row=>completed.has(row.remId)).length>1);
@@ -65,9 +89,14 @@ export async function auditControlled(o){
   let title=item.source.nodes[0].text;
   // If an individual item stalls, begin the next audit with its successor.
   // Existing operation and revision recovery fences still guard this item.
-  sync.auditCursor=item.id;sync.auditWorkerPid=process.pid;o.saveSync();
+  if(!o.sourceRemId){sync.auditCursor=item.id;sync.auditWorkerPid=process.pid;o.saveSync();}
   try{
    const operation=sync.operations[item.id];
+   if(operation?.stage==='draft-writing'&&!item.published){
+    await recoverDraftWrite(o,item,operation,plannedSources.get(item.source.remId),readOnly);
+    report(item.id,title,'synchronized',undefined,item.id);continue;
+   }
+   if(o.sourceRemId)throw Error('sync_pending_operation_requires_review');
    const recoveringPull=operation?.stage==='pull-verified'&&operation.decision==='remote'&&item.published&&!o.projectionOnly;
    if(operation&&!recoveringPull)throw Error('sync_pending_operation_requires_review');
    const pending=sync.revisions[item.id];
@@ -312,7 +341,7 @@ export async function auditControlled(o){
    if(!item.published){
     const cloud=await publisher.readDraft(item.id);
     const guard=await publisher.syncModel('assert-published',{before:remote,article:await publisher.syncModel('read-article',{id:item.id,draft:true})});assert(guard.unchanged);
-    sync.operations[item.id]={stage:'draft-writing',source,prepared};o.saveSync();
+    sync.operations[item.id]={stage:'draft-writing',source,prepared,seriesLabel:meta.seriesLabel,projectionPolicyVersion};o.saveSync();
     const saved=await publisher.writeDraft(item.id,prepared.title,prepared.html,cloud);assert(atom(saved,prepared),'sync_draft_readback_mismatch');
     if(!prepared.referenceVersion)delete item.draft.referenceVersion;
     if(prepared.nestedLinksReady===undefined)delete item.draft.nestedLinksReady;
@@ -357,9 +386,10 @@ export async function auditControlled(o){
    o.saveState();o.progress?.();
   }
  }
- delete sync.auditCursor;delete sync.auditWorkerPid;o.saveSync();
- state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:reports,issues:reports.filter(r=>r.issues.length).length};
- o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:state.syncFeedback.issues};
+ if(!o.sourceRemId){delete sync.auditCursor;delete sync.auditWorkerPid;o.saveSync();}
+ const finalReports=o.sourceRemId?[...partialReports.values()]:reports;
+ state.syncFeedback={updatedAt:new Date().toISOString(),phase:'sync',articles:finalReports,issues:finalReports.filter(r=>r.issues.length).length};
+ o.saveState();return {checked:reports.length,pulled,synchronized:reports.filter(r=>r.status==='synchronized').length,revisions:reports.filter(r=>r.status==='revision-approved').length,issues:reports.filter(r=>r.issues.length).length};
 }
 
 export async function publishControlled(o){
@@ -537,7 +567,7 @@ export async function seedControlled(o){
 async function main(){
  const {ArticleRemNoteMcp,ZhihuPublisher,writingPalette}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
- const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','publish','seed','publish-revision','publish-auto-revision'].includes(action)&&path.isAbsolute(configFile));
+ const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','recover-draft','publish','seed','publish-revision','publish-auto-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
  assert.equal(read(path.join(home,'run.lock')).pid,Number(parentPid));process.kill(Number(parentPid),0);
  const cfg=read(configFile),stateFile=path.join(home,'state.json'),syncFile=path.join(home,'sync-state.json');
@@ -547,7 +577,9 @@ async function main(){
  const exact=action==='publish-revision'||automaticRevision?/^([1-9]\d*):([a-f0-9]{64})$/u.exec(argument):null;
  if(action==='publish-revision'||automaticRevision)assert(exact&&cfg.unified&&cfg.controlledSync,'sync_exact_revision_required');
  const approval=exact?{id:exact[1],version:exact[2]}:undefined;
- const slot=approval?'manual:'+approval.version:argument;
+ const recoveringDraft=action==='recover-draft';
+ if(recoveringDraft)assert(argument&&cfg.controlledSync,'sync_targeted_recovery_source_missing');
+ const slot=approval?'manual:'+approval.version:recoveringDraft?state.reviews?.filter(r=>r.sourceRemId===argument).sort((a,b)=>b.checkedAt.localeCompare(a.checkedAt))[0]?.slot:argument;
  const publisher=new ZhihuPublisher(cfg,action==='audit'?'upload':'cache'),reader=new ArticleRemNoteMcp();
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
@@ -558,13 +590,13 @@ reader.editableTagContent=cfg.editableTagContent;
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  if(action==='audit')publisher.referenceReader=reader;
- const options={cfg,state,sync,publisher,reader,slot,approval,automaticRevision,sourceRemId:action==='seed'?argument:undefined,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+ const options={cfg,state,sync,publisher,reader,slot,approval,automaticRevision,sourceRemId:action==='seed'||recoveringDraft?argument:undefined,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
   apply:async(plan,bundle)=>{atomic(path.join(bundle,'pull-plan.json'),[plan]);const {applySyncPlan}=await import('./zhihu_sync_apply.mjs');try{await applySyncPlan(configFile,bundle,Number(parentPid),()=>{});}catch{throw Error('sync_native_write_requires_review');}}
  };
- try{if(action==='audit'||automaticRevision){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
+ try{if(action==='audit'||recoveringDraft||automaticRevision){await reader.connect(cfg.mcpUrl,cfg.knowledgeBaseId);if(cfg.unified)await reader.discoverColumns(publisher);}const result=action==='audit'||recoveringDraft?await auditControlled(options):(action==='publish'||approval)?await publishControlled(options):await seedControlled(options);console.log(JSON.stringify(result));}
  finally{await reader.close();}
 }
 export function hookFailureCode(error){
