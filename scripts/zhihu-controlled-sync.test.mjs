@@ -44,6 +44,43 @@ async function fixture(){
 }
 
 describe('controlled article sync ownership and recovery',()=>{
+ async function interruptedDraft(){
+  const o=await fixture();
+  o.nodes.get('root').parentRemId='doc';o.nodes.get('root').title='%Original title';
+  const [source]=(await runtime.scanArticles(o.reader,'doc')).sources;
+  const previous={...source,fingerprint:'previous'};
+  const prepared=await o.publisher.prepare(source.nodes);
+  const cloud={...prepared,id:'123',authorId:'owner',state:'draft'};
+  o.state.receipts=[];
+  o.state.drafts=[{source:previous,draftId:'123',reviewMode:'automatic',status:'review'}];
+  o.sync.drafts.root={draftId:'123',sourceBaseline:previous};
+  o.sync.operations={'123':{stage:'draft-writing',source,prepared}};
+  Object.assign(o.remote,{state:'draft',title:prepared.title,content:prepared.html});
+  o.drafts.set('123',cloud);
+  return o;
+ }
+ it('reconciles a completed draft write with two matching reads and preserves the same draft',async()=>{
+  const o=await interruptedDraft();o.sourceRemId='root';
+  o.state.syncFeedback={articles:[{articleId:'other',sourceRemId:'other',status:'blocked',issues:['other_issue']}]};
+  expect(await auditControlled(o)).toMatchObject({checked:1,synchronized:1,issues:0});
+  expect(o.state.drafts[0]).toMatchObject({draftId:'123',status:'review',source:o.sync.drafts.root.sourceBaseline});
+  expect(o.sync.operations['123']).toBeUndefined();
+  expect(o.state.syncFeedback.articles.map(row=>row.articleId)).toEqual(['other','123']);
+  expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
+ });
+ it('retains an interrupted draft write when its source or either platform read has changed',async()=>{
+  for(const change of [
+   o=>{o.nodes.get('body').title='Newer author change';},
+   o=>{o.drafts.get('123').text='Different content';},
+   o=>{o.remote.author.id='different-owner';},
+  ]){
+   const o=await interruptedDraft();change(o);
+   expect(await auditControlled(o)).toMatchObject({checked:1,synchronized:0,issues:1});
+   expect(o.sync.operations['123'].stage).toBe('draft-writing');
+   expect(o.state.drafts[0].source.fingerprint).toBe('previous');
+   expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
+  }
+ });
  it('checks the live RemNote source before an automatic update and never submits a stale snapshot',async()=>{
   const o=await fixture();o.cfg.unified={articlesEnabled:true};
   await auditControlled(o);const row=o.sync.revisions['123'];
