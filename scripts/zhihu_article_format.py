@@ -196,7 +196,7 @@ def native_html(runs, refs):
             if re.search(r"\[\[[^\]]+\]\]", text):
                 raise ValueError("article_native_reference_unresolved")
             html = escape(text).replace("\r\n", "\n").replace("\n", "<br/>")
-            for mark, tag in (("code", "code"), ("italic", "em"), ("bold", "strong"), ("underline", "u")):
+            for mark, tag in (("code", "code"), ("italic", "em"), ("bold", "strong"), ("underline", "u"), ("superscript", "sup"), ("subscript", "sub")):
                 if run.get(mark):
                     html = "<" + tag + ">" + html + "</" + tag + ">"
             result.append(html)
@@ -391,7 +391,7 @@ def normalize(html):
 
 class ArticleLayout(HTMLParser):
     """Compare visible layout, accepting both valid nested lists and Zhihu's list DOM."""
-    INLINE = {"strong", "em", "u", "blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6"}
+    INLINE = {"strong", "em", "u", "sup", "sub", "blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)

@@ -407,6 +407,23 @@ class AdapterTests(unittest.TestCase):
         moved = result['html'].replace('Before <u><strong>marked text</strong></u> after', '<u>Before </u><strong>marked text</strong> after')
         self.assertNotEqual(adapter.format_structure(moved), result['format'])
 
+    def test_native_script_marks_keep_exact_ranges_and_link_format(self):
+        nodes = [{"text": "Script fixture", "depth": 0}, {"text": "A2 and xj", "depth": 1,
+                  "richText": [{"text": "A"}, {"text": "2", "superscript": True, "bold": True},
+                               {"text": " and "}, {"text": "x"}, {"text": "j", "subscript": True}]}]
+        nodes.append({"text": "Additional example prose for the mathematical indices.", "depth": 1})
+        result = adapter.prepare(nodes)
+        self.assertIn("A<sup><strong>2</strong></sup> and x<sub>j</sub>", result["html"])
+        for tag in ("sup", "sub"):
+            without = result["html"].replace("<" + tag + ">", "").replace("</" + tag + ">", "")
+            self.assertEqual(adapter.normalize(without), result["text"])
+            self.assertNotEqual(adapter.format_structure(without), result["format"])
+        link = adapter.prepare([nodes[0], nodes[-1], {"text": "x1", "depth": 1, "richText": [
+            {"type": "link", "url": "https://example.org/ref", "children": [
+                {"text": "x"}, {"text": "1", "subscript": True}]}]}])
+        self.assertIn('<a href="https://example.org/ref">x<sub>1</sub></a>', link["html"])
+        self.assertNotIn('data-draft-type="link-card"', link["html"])
+
     def test_explicitly_underlined_link_does_not_lose_its_mark_in_a_card_title(self):
         result = adapter.prepare([{"text": "Underlined link", "depth": 0}, {"text": "Independent underlined reference", "depth": 1,
             "richText": [{"type": "link", "url": "https://example.org/ref", "children": [{"text": "Independent underlined reference", "underline": True}]}]}])

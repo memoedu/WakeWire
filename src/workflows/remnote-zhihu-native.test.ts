@@ -27,6 +27,31 @@ describe("native article marks", () => {
       { text: "[[Reference]]" },
     ]);
   });
+  it("preserves native superscript and subscript without changing their text", () => {
+    expect(
+      markedSnapshotContent(
+        [
+          "E",
+          { i: "m", text: "2", sup: true, b: true },
+          { i: "m", text: "n", sub: true, iUrl: "https://example.org" },
+          { i: "m", text: " plain", sup: false, sub: false },
+        ],
+        [],
+      ),
+    ).toEqual([
+      { text: "E" },
+      { text: "2", bold: true, superscript: true },
+      {
+        type: "link",
+        url: "https://example.org",
+        children: [{ text: "n", subscript: true }],
+      },
+      { text: " plain" },
+    ]);
+    expect(() =>
+      markedSnapshotContent([{ i: "m", text: "invalid", sup: true, sub: true }], []),
+    ).toThrow("script marks are ambiguous");
+  });
   it("does not broaden native support or discard unrecognized marks", () => {
     for (const extra of [{ h: {} }, { u: "yes" }, { unknown: true }])
       expect(() =>
