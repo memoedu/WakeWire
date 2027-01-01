@@ -347,6 +347,51 @@ describe('controlled article sync ownership and recovery',()=>{
   expect((await auditControlled(o)).revisions).toBe(0);
   expect(o.calls.update).toBe(1);
  });
+ async function frozenProjection(){
+  const o=await fixture();
+  o.cfg.unified={articlesEnabled:true,sharedPublishedTagRemId:'done'};
+  o.cfg.publishedTagRemId='done';o.reader.sharedPublishedTagRemId='done';
+  o.reader.tagged=async()=>({results:[]});
+  o.reader.updateTags=async()=>{throw Error('must not write source tags');};
+  Object.assign(o.nodes.get('root'),{title:'%%Original title',parentRemId:'doc'});
+  o.nodes.get('body').title='Original independently checked body.';
+  const source=await snapshotArticle(o.reader,'root'),receipt=o.state.receipts[0];
+  receipt.source=source;receipt.referenceVersion='pending';
+  o.sync.articles['123'].sourceBaseline=structuredClone(source);
+  o.nodes.set('working',{remId:'working',title:'Working outline',parentRemId:'doc',remType:'text'});
+  Object.assign(o.nodes.get('root'),{title:'Original title',parentRemId:'working',tags:[{tagRemId:'done',name:'已发布'}]});
+  o.nodes.get('body').title='Author is still revising the draft.';
+  const prepare=o.publisher.prepare;
+  o.publisher.prepare=async(nodes,...args)=>{
+   const copy=structuredClone(nodes);copy[1].text+=' [linked]';
+   return {...await prepare(copy,...args),referenceVersion:'linked'};
+  };
+  expect(await auditControlled(o)).toMatchObject({revisions:1,issues:0});
+  const revision=o.sync.revisions['123'];
+  o.approval={id:'123',version:revision.version};o.slot='manual:'+revision.version;o.currentSlot=()=>o.slot;o.automaticRevision=true;
+  return o;
+ }
+ it('updates a frozen public draft projection after the tagged source is relocated and edited',async()=>{
+  const o=await frozenProjection();
+  expect((await publishControlled(o)).updated).toBe(1);
+  expect(o.state.receipts[0].text).toContain('Original independently checked body. [linked]');
+  expect(o.state.receipts[0].text).not.toContain('Author is still revising');
+  expect(o.calls).toMatchObject({update:1,apply:0,create:1,write:1});
+ });
+ it('keeps a frozen projection fenced when promotion, tag identity, or original published snapshot changes',async()=>{
+  for(const changed of [
+   o=>{o.nodes.get('root').title='%Original title';},
+   o=>{o.nodes.get('root').tags=[];},
+   o=>{o.nodes.get('done').title='Another tag';},
+   o=>{o.nodes.get('root').title='Different title';},
+   o=>{o.state.receipts[0].source.nodes[1].text='Changed frozen receipt';},
+  ]){
+   const o=await frozenProjection();changed(o);
+   expect((await publishControlled(o)).updated).toBe(0);
+   expect(o.sync.revisions['123'].issue).toBe('sync_source_changed_before_automatic_revision');
+   expect(o.calls).toMatchObject({update:0,apply:0});
+  }
+ });
  it('updates the original article only in its approved slot without a RemNote reader',async()=>{
   const o=await fixture();o.remote.created=1700000000;
   const update=o.publisher.updatePublished;

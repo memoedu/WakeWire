@@ -20,6 +20,46 @@ function sameDraftSource(planned,source){
   planned.nodes[0].title===source.nodes[0].title&&
   ['columnParent','columnTargets','archiveBinding','tagTrigger','nestedParentRemId'].every(key=>same(planned[key],source[key]));
 }
+// A public draft retains its last published body until explicit promotion.
+// A projection-only revision must match that frozen receipt, even if the
+// author has since reorganized or edited the underlying RemNote draft.
+async function verifyAutomaticRevisionSource(o,revision,readOnly){
+ const {sourceSnapshot,articleMarker,isPublicationDraft,refreshSourceTagContent,readTagContent}=
+  o.runtime??await import('../dist/workflows/remnote-zhihu.js');
+ const receipt=o.state.receipts.find(r=>r.articleId===revision.articleId);
+ if(receipt?.stage==='archived'&&!revision.promotion&&isPublicationDraft(receipt.source)&&isPublicationDraft(revision.source)){
+  const projected=structuredClone(receipt.source);
+  await readOnly(()=>refreshSourceTagContent(o.reader,projected));
+  assert(sameDraftSource(projected,revision.source)&&same(projected.nodes,revision.source.nodes),
+   'sync_source_changed_before_automatic_revision');
+  const root=await readOnly(()=>o.reader.read(projected.remId));
+  assert(root.remId===projected.remId&&root.remType!=='portal','sync_source_changed_before_automatic_revision');
+  // The verified published tag and cleared title bind the original article
+  // even after the author relocates its source. A new marker requires the
+  // normal live-source guard and a fresh promotion review.
+  if(!articleMarker(root.title)&&root.title===projected.nodes[0].text&&root.parentRemId){
+   const shared=o.reader.sharedPublishedTagRemId??o.cfg.unified?.sharedPublishedTagRemId;
+   const legacy=projected.tagTrigger?.publishedTagRemId??projected.archiveBinding?.publishedTagRemId??o.cfg.publishedTagRemId;
+   const tagId=[shared,legacy].find(id=>id&&root.tags?.some(tag=>tag.tagRemId===id));
+   if(tagId){
+    const tag=await readOnly(()=>o.reader.read(tagId));
+    const documentId=projected.columnParent?.documentRemId??projected.archiveBinding?.documentRemId??
+     projected.tagTrigger?.triggerTagRemId??o.cfg.documentRemId;
+    if(tag.remId===tagId&&tag.title==='已发布'&&tag.remType!=='portal'&&
+     (tagId===shared||tag.parentRemId===documentId)){
+     if(tagId===shared&&o.reader.editableTagContent)assert(
+      await readOnly(()=>readTagContent(o.reader,tagId))==='published','sync_source_changed_before_automatic_revision');
+     return;
+    }
+   }
+  }
+ }
+ const fresh=await readOnly(()=>sourceSnapshot(o.reader,revision.source));
+ const frozenTitle=revision.source.nodes[0].title,liveTitle=fresh.nodes[0].title;
+ const archivedMarkerCleared=!revision.promotion&&Boolean(articleMarker(frozenTitle))&&!articleMarker(liveTitle);
+ assert(fresh.fingerprint===revision.source.fingerprint&&fresh.parentRemId===revision.source.parentRemId&&
+  (liveTitle===frozenTitle||archivedMarkerCleared),'sync_source_changed_before_automatic_revision');
+}
 async function recoverReviewedBaseline(o,item,planned,readOnly){
  const {sync,state,publisher,cfg}=o,draft=item.draft;
  if(!draft||draft.status==='creating')return false;
@@ -548,14 +588,7 @@ export async function publishControlled(o){
    await publisher.syncModel('assert-published',{before:revision.expectedPublic,article:current});
    const primary=primaryColumn(revision),expected=acceptedColumns(revision.expectedPublic);
    assert(same(acceptedColumns(current),expected)&&(expected.length ? expected.includes(primary) : !primary),'sync_revision_column_membership_changed');
-   if(o.automaticRevision){
-    const {sourceSnapshot,articleMarker}=o.runtime??await import('../dist/workflows/remnote-zhihu.js');
-    const fresh=await readOnly(()=>sourceSnapshot(o.reader,revision.source));
-    const frozenTitle=revision.source.nodes[0].title,liveTitle=fresh.nodes[0].title;
-    const archivedMarkerCleared=!revision.promotion&&Boolean(articleMarker(frozenTitle))&&!articleMarker(liveTitle);
-    assert(fresh.fingerprint===revision.source.fingerprint&&fresh.parentRemId===revision.source.parentRemId&&
-     (liveTitle===frozenTitle||archivedMarkerCleared),'sync_source_changed_before_automatic_revision');
-   }
+   if(o.automaticRevision)await verifyAutomaticRevisionSource(o,revision,readOnly);
    assert.equal(o.currentSlot(),slot,'sync_revision_window_ended');
    revision.stage='submitting';revision.submittedSlot=slot;sync.updatedSlots[slot]={articleId:revision.articleId,at:new Date().toISOString(),...(revision.promotion?{promotion:true}:{})};o.saveSync();
    const result=await publisher.updatePublished({articleId:revision.articleId,previewId:revision.previewId,expectedPublic:revision.expectedPublic,expectedPreview:revision.preview,title:revision.prepared.title,html:revision.prepared.html,...(cfg.columnId?{}:{columnId:primary})});
