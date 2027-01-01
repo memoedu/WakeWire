@@ -235,6 +235,8 @@ RemNote 的 `$...$` 行内公式及 `$$...$$` 公式转换为知乎原生 equati
 
 RemNote 原生下划线按精确文字范围转换为知乎 `<u>`，可与粗体、斜体、换行和普通超链接组合。若旧富文本接口拒绝原生 `u` 标记，文章适配器从同一 MCP 的既有 `personalwebsite_nodes` 只读快照恢复受支持的文字、标记、链接、公式与引用；仍核对精确节点身份，已核实的原生文字编辑状态 `workInProgressRem: false` 无可见样式，按原文字和格式读取；激活状态 true 和其他未知字段、无法解析的引用或卡片背面仍停止，不删除标记以换取通过。下划线起止位置参与冻结指纹和草稿／发布格式回读，正文文字相同但下划线缺失或移位也不能通过。普通文本中的 `_` 不视为下划线。
 
+RemNote 原生上标和下标经同一快照入口保留文字范围，在知乎以行内公式呈现。知乎草稿接口会删除 HTML `<sup>` 与 `<sub>` 及其内容。旧版若已写入草稿而回读失败，只有原草稿 ID、账号、标题、已知清洗后的全文、格式、链接与目录均匹配时，才允许恢复同一草稿。URL 片段的 Unicode 与等价百分号编码按同一目标验收。
+
 旧富文本接口拒绝原生 `code` 标记时，同一快照路径会保留原有行内代码的精确范围。
 
 RemNote 原生行内 Rem 链接（`qId`）保留作者选择的显示文字、格式及目标 Rem ID。知乎正文按原句呈现，目标有已核验的公开知乎文章时才使用其公开链接；其他概念或私有目标只显示原文字。私有 Rem ID 与私有链接不进入知乎正文；源快照与指纹保留目标身份，知乎侧修改包含该链接的节点时沿用原生引用保护，以免反向同步覆盖原链接。
@@ -331,6 +333,7 @@ node dist/workflows/remnote-zhihu-cli.js scan <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js init-writing <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js preview <absolute-config.json>
 node dist/workflows/remnote-zhihu-cli.js draft <absolute-config.json> <source-rem-id>
+node dist/workflows/remnote-zhihu-cli.js audit <absolute-config.json> <blocked-source-rem-id>
 node dist/workflows/remnote-zhihu-cli.js draft <absolute-config.json> <source-rem-id> --new-version
 node dist/workflows/remnote-zhihu-cli.js approve-draft <absolute-config.json> <source-rem-id>
 node dist/workflows/remnote-zhihu-cli.js publish-now <absolute-config.json> <source-rem-id>

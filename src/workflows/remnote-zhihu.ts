@@ -324,11 +324,22 @@ export async function saveReviewDraft(options: {
       cloud.format === expected.format &&
       (expected.tableOfContents === undefined ||
         cloud.tableOfContents === expected.tableOfContents);
+    const recoveredScriptDraft =
+      draft.status === "creating" &&
+      cloud.id === draft.draftId &&
+      cloud.authorId === options.accountId &&
+      cloud.state === "draft" &&
+      cloud.title === draft.title &&
+      !matches(draft) &&
+      Boolean(draft.cloudBefore) &&
+      /<(sup|sub)>/u.test(draft.html) &&
+      (await publisher.matchesLegacyScriptDraft?.(draft.html, cloud));
     if (
       cloud.id !== draft.draftId ||
       cloud.authorId !== options.accountId ||
       cloud.state !== "draft" ||
       (!matches(draft) &&
+        !recoveredScriptDraft &&
         !(
           draft.status === "creating" &&
           ((!cloud.title && !cloud.text) ||
@@ -431,6 +442,7 @@ export interface ArticlePublisher {
   createDraft?(): Promise<{ id: string }>;
   readDraft?(id: string): Promise<CloudDraft>;
   writeDraft?(id: string, title: string, html: string, expected: CloudDraft): Promise<CloudDraft>;
+  matchesLegacyScriptDraft?(html: string, cloud: CloudDraft): Promise<boolean>;
   ensurePublicationPermission?(
     id: string,
     expected: Pick<CloudDraft, "title" | "text" | "format" | "tableOfContents">,

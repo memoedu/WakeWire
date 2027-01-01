@@ -23,7 +23,12 @@ def canonical_link(href):
             target = query["target"][0]
             parsed = urlparse(target)
             if parsed.scheme in ("http", "https") and parsed.hostname and not parsed.username and not parsed.password:
-                return target
+                href = target
+                url = parsed
+    if url.fragment:
+        fragment = "".join(quote(char, safe="") if ord(char) > 127 else char for char in url.fragment)
+        fragment = re.sub(r"%[0-9a-fA-F]{2}", lambda match: match[0].upper(), fragment)
+        return href.split("#", 1)[0] + "#" + fragment
     return href
 
 
@@ -186,6 +191,22 @@ def equation_html(tex, mode):
             + quote(tex, safe="") + '" alt="' + escape(tex, quote=True) + '"/>')
 
 
+def script_equation(text, run):
+    """Zhihu removes HTML script elements and their contents on draft save."""
+    if (run.get("superscript") and run.get("subscript")) or re.search(r"[\x00-\x1f\x7f]", text):
+        raise ValueError("article_native_script_unsupported")
+    escapes = {"\\": r"\textbackslash{}", "^": r"\textasciicircum{}", "~": r"\textasciitilde{}"}
+    body = "".join(escapes.get(char, "\\" + char if char in "{}$%&#_" else char) for char in text)
+    for mark, command in (("code", "texttt"), ("italic", "textit"), ("bold", "textbf")):
+        if run.get(mark):
+            body = "\\" + command + "{" + body + "}"
+    body = r"\text{" + body + "}"
+    if run.get("underline"):
+        body = r"\underline{" + body + "}"
+    operator = "^" if run.get("superscript") else "_"
+    return equation_html("{}" + operator + "{" + body + "}", "1")
+
+
 def native_html(runs, refs):
     result = []
     for run in runs:
@@ -195,8 +216,11 @@ def native_html(runs, refs):
                 text = text.replace("[[" + ref["text"] + "]]", ref["text"])
             if re.search(r"\[\[[^\]]+\]\]", text):
                 raise ValueError("article_native_reference_unresolved")
+            if run.get("superscript") or run.get("subscript"):
+                result.append(script_equation(text, run))
+                continue
             html = escape(text).replace("\r\n", "\n").replace("\n", "<br/>")
-            for mark, tag in (("code", "code"), ("italic", "em"), ("bold", "strong"), ("underline", "u"), ("superscript", "sup"), ("subscript", "sub")):
+            for mark, tag in (("code", "code"), ("italic", "em"), ("bold", "strong"), ("underline", "u")):
                 if run.get(mark):
                     html = "<" + tag + ">" + html + "</" + tag + ">"
             result.append(html)
