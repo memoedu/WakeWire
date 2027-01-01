@@ -60,6 +60,16 @@ class SyncModelTests(unittest.TestCase):
         rows,gaps=rows_from_html('<p><img eeimg="1" src="" alt="\\color{#7040a0}{\\text{AI}}"/></p><ul><li>Author text</li></ul>')
         self.assertEqual(gaps,[])
         self.assertEqual(len(rows),1)
+    def test_unchanged_script_marks_retain_existing_source_atoms(self):
+        old=source([('a','root',1,'x2 and yn')])
+        old['nodes'][1]['richText']=[{'text':'x'},{'text':'2','superscript':True},
+                                    {'text':' and y'},{'text':'n','subscript':True}]
+        html='<ul><li>x<sup>2</sup> and y<sub>n</sub></li></ul>'
+        plan=plan_article(old,html)
+        self.assertEqual(plan['changes'],[])
+        self.assertEqual(plan['nodes'][0]['runs'],old['nodes'][1]['richText'])
+        self.assertTrue(plan_article(old,html.replace('<sup>2</sup>','2'))['changes'][0]['contentChanged'])
+
     def test_decoding_damage_never_becomes_a_source_update(self):
         old=source([('a','root',1,'继续投入生产')])
         with self.assertRaisesRegex(ValueError,'replacement_character'):

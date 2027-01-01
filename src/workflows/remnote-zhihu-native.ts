@@ -13,6 +13,8 @@ const marked = z
     b: z.boolean().optional(),
     l: z.boolean().optional(),
     u: z.boolean().optional(),
+    sup: z.boolean().optional(),
+    sub: z.boolean().optional(),
     q: z.boolean().optional(),
     code: z.boolean().optional(),
     tc: z.union([z.number(), z.string()]).optional(),
@@ -62,6 +64,8 @@ export function markedSnapshotContent(
         part &&
         typeof part === "object" &&
         (("u" in part && typeof part.u === "boolean") ||
+          ("sup" in part && typeof part.sup === "boolean") ||
+          ("sub" in part && typeof part.sub === "boolean") ||
           ("code" in part && typeof part.code === "boolean") ||
           ("workInProgressRem" in part && part.workInProgressRem === false) ||
           "qId" in part ||
@@ -81,11 +85,14 @@ export function markedSnapshotContent(
     if (run.success) {
       const p = run.data;
       size += p.text.length;
+      if (p.sup && p.sub) throw Error("native rich text script marks are ambiguous");
       const content = {
         text: p.text,
         ...(p.b ? { bold: true } : {}),
         ...(p.l ? { italic: true } : {}),
         ...(p.u ? { underline: true } : {}),
+        ...(p.sup ? { superscript: true } : {}),
+        ...(p.sub ? { subscript: true } : {}),
         ...(p.q || p.code ? { code: true } : {}),
       };
       const url = p.iUrl ?? p.url;

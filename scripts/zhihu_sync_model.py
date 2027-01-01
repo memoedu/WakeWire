@@ -43,6 +43,8 @@ def inline(parts,marks=None):
         if tag in ('b','strong'):next_marks['bold']=True
         elif tag in ('i','em'):next_marks['italic']=True
         elif tag=='u':next_marks['underline']=True
+        elif tag=='sup':next_marks['superscript']=True
+        elif tag=='sub':next_marks['subscript']=True
         elif tag=='code':next_marks['code']=True
         elif tag not in ('span','p','div','h1','h2','h3','h4','h5','h6'):
             raise ValueError('sync_inline_element_unsupported:'+tag)
