@@ -81,6 +81,57 @@ describe('controlled article sync ownership and recovery',()=>{
    expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
   }
  });
+ async function staleReviewedBaseline(){
+  const o=await interruptedDraft(),operation=o.sync.operations['123'];
+  delete o.sync.operations['123'];
+  Object.assign(o.state.drafts[0],operation.prepared,{source:operation.source});
+  o.state.reviews=[{sourceRemId:'root',draftId:'123',fingerprint:operation.source.fingerprint,status:'blocked',issues:[]}];
+  o.state.syncFeedback={articles:[
+   {articleId:'other',sourceRemId:'other',status:'blocked',issues:['other_issue']},
+   {articleId:'123',sourceRemId:'root',status:'blocked',issues:['sync_writing_label_remote_edit_requires_review']},
+  ]};
+  o.sourceRemId='root';
+  return o;
+ }
+ it('repairs a stale baseline from an independently verified prior review without approving or rewriting the draft',async()=>{
+  const o=await staleReviewedBaseline();
+  expect(await auditControlled(o)).toMatchObject({checked:1,synchronized:1,issues:0});
+  expect(o.sync.drafts.root.sourceBaseline).toEqual(o.state.drafts[0].source);
+  expect(o.state.drafts[0].status).toBe('review');
+  expect(o.state.reviews[0].status).toBe('blocked');
+  expect(o.state.syncFeedback.articles[0].issues).toEqual(['other_issue']);
+  expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
+ });
+ it('preserves the stale baseline when review evidence, source, draft identity or independent readback differs',async()=>{
+  for(const change of [
+   o=>{o.state.reviews[0].issues=['Unverified review'];},
+   o=>{o.nodes.get('body').title='New source';},
+   o=>{o.drafts.get('123').text='Author edit';},
+   o=>{o.remote.author.id='different-owner';},
+   o=>{o.remote.content='<p>Different editor readback</p>';},
+  ]){
+   const o=await staleReviewedBaseline();change(o);
+   // The fake view falls back to the previous public atom for unknown HTML.
+   expect(await auditControlled(o)).toMatchObject({checked:1,synchronized:0,issues:1});
+   expect(o.sync.drafts.root.sourceBaseline.fingerprint).toBe('previous');
+   expect(o.state.syncFeedback.articles.find(row=>row.articleId==='123').issues).toEqual(['sync_writing_label_remote_edit_requires_review']);
+   expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
+  }
+ });
+ it('does not skip normal baseline seeding when a verified draft source changed with the same references',async()=>{
+  const o=await staleReviewedBaseline();delete o.sourceRemId;
+  o.state.drafts[0].status='ready';
+  o.sync.drafts.root.cloudBaseline=structuredClone(o.drafts.get('123'));
+  expect(await seedControlled(o)).toEqual({seeded:1});
+  expect(o.sync.drafts.root.sourceBaseline).toEqual(o.state.drafts[0].source);
+ });
+ it('audits only the selected published source and preserves feedback for other articles',async()=>{
+  const o=await fixture();o.publicSourceRemId='root';o.decision={direction:'none'};
+  o.state.syncFeedback={articles:[{articleId:'other',sourceRemId:'other',status:'blocked',issues:['other_issue']}]};
+  expect(await auditControlled(o)).toMatchObject({checked:1,issues:0});
+  expect(o.state.syncFeedback.articles.map(row=>row.articleId)).toEqual(['other','123']);
+  expect(o.calls).toMatchObject({create:0,write:0,update:0,apply:0});
+ });
  it('checks the live RemNote source before an automatic update and never submits a stale snapshot',async()=>{
   const o=await fixture();o.cfg.unified={articlesEnabled:true};
   await auditControlled(o);const row=o.sync.revisions['123'];

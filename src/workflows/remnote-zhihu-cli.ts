@@ -1834,11 +1834,24 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       }
       if (action === "audit") {
         if (sourceRemId) {
+          if (state.receipts.some((r) => r.source.remId === sourceRemId)) {
+            if (!config.controlledSync)
+              throw Error("targeted public audit requires controlled sync");
+            const synchronization = await controlledHook(
+              "audit-public",
+              configFile,
+              state,
+              sourceRemId,
+            );
+            console.log(
+              JSON.stringify({ status: "audited", published: 0, sourceRemId, synchronization }),
+            );
+            return;
+          }
           const prior = state.reviews
             ?.filter((r) => r.sourceRemId === sourceRemId)
             .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0];
-          if (!prior || state.receipts.some((r) => r.source.remId === sourceRemId))
-            throw Error("targeted audit requires an unresolved first-draft review");
+          if (!prior) throw Error("targeted audit requires an unresolved first-draft review");
           const draft = state.drafts?.find((r) => r.source.remId === sourceRemId);
           if (
             prior.status === "approved" &&
@@ -1864,9 +1877,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
           if (
             config.controlledSync &&
             state.syncFeedback?.articles.some(
-              (row) =>
-                row.sourceRemId === sourceRemId &&
-                row.issues.includes("sync_pending_operation_requires_review"),
+              (row) => row.sourceRemId === sourceRemId && row.status === "blocked",
             )
           ) {
             await controlledHook("recover-draft", configFile, state, sourceRemId);
