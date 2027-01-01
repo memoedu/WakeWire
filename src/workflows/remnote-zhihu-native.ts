@@ -6,6 +6,12 @@ const text = z
   .refine(
     (s) => !/\0|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(s),
   );
+const remLinkTargetId = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[\w-]+$/u)
+  .optional();
 const marked = z
   .object({
     i: z.literal("m"),
@@ -20,18 +26,18 @@ const marked = z
     url: z.string().optional(),
     iUrl: z.string().optional(),
     // A native inline Rem link may display text different from its target title.
-    qId: z
-      .string()
-      .min(1)
-      .max(128)
-      .regex(/^[\w-]+$/u)
-      .optional(),
+    qId: remLinkTargetId,
     // A cleared editor work-in-progress flag has no visible formatting.
     workInProgressRem: z.literal(false).optional(),
   })
   .strict();
 const math = z
-  .object({ i: z.literal("x"), text: text.max(4000), block: z.boolean().optional() })
+  .object({
+    i: z.literal("x"),
+    text: text.max(4000),
+    block: z.boolean().optional(),
+    qId: remLinkTargetId,
+  })
   .strict();
 const reference = z.object({ i: z.literal("q"), _id: z.string().min(1).max(128) }).strict();
 
@@ -109,7 +115,12 @@ export function markedSnapshotContent(
     const equation = math.safeParse(part);
     if (equation.success) {
       size += equation.data.text.length;
-      return { type: "math", tex: equation.data.text, display: equation.data.block ?? false };
+      return {
+        type: "math",
+        tex: equation.data.text,
+        display: equation.data.block ?? false,
+        ...(equation.data.qId ? { remLinkTargetId: equation.data.qId } : {}),
+      };
     }
     const ref = reference.safeParse(part);
     if (ref.success) {

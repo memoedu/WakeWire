@@ -99,6 +99,25 @@ describe("native article marks", () => {
         markedSnapshotContent([{ i: "m", text: "alias", qId: "concept", ...extra }], []),
       ).toThrow();
   });
+  it("preserves an equation within a native inline Rem link", () => {
+    expect(
+      markedSnapshotContent(
+        [
+          { i: "m", text: "Choose ", qId: "concept" },
+          { i: "x", text: "x_1^2", qId: "concept" },
+          { i: "m", text: " now", qId: "concept" },
+        ],
+        [],
+      ),
+    ).toEqual([
+      { text: "Choose ", remLinkTargetId: "concept" },
+      { type: "math", tex: "x_1^2", display: false, remLinkTargetId: "concept" },
+      { text: " now", remLinkTargetId: "concept" },
+    ]);
+    expect(() =>
+      markedSnapshotContent([{ i: "x", text: "x", qId: "https://example.com" }], []),
+    ).toThrow();
+  });
   class Reader extends ArticleRemNoteMcp {
     calls: string[] = [];
     native: unknown[] = ["Ordinary ", { i: "m", text: "underlined", u: true }];
