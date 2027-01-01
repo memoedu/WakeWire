@@ -131,6 +131,33 @@ describe("Zhihu reference rendering", () => {
     expect(publicLink.referenceVersion).not.toBe(privateLink.referenceVersion);
     expect(nodes).toEqual(original);
   });
+  it("projects linked equations without losing the LaTeX or exposing a private target", async () => {
+    const equation = { type: "math", tex: "x_1^2", display: false };
+    const nodes: ArticleNode[] = [
+      {
+        remId: "node",
+        depth: 1,
+        title: "Choose the variable",
+        text: "Choose the variable",
+        richText: [{ text: "Choose " }, { ...equation, remLinkTargetId: "concept" }],
+      },
+    ];
+    const state: ArticleState = { receipts: [] };
+    const original = structuredClone(nodes);
+    const read = vi.fn(publicRead);
+    const privateLink = await projectReferences(nodes, state, "author", read);
+    expect(privateLink.nodes[0]?.richText).toEqual([{ text: "Choose " }, equation]);
+    expect(privateLink.nodes[0]?.text).toBe("Choose x_1^2");
+    expect(read).not.toHaveBeenCalled();
+    state.receipts.push(receipt("concept", "123"));
+    const publicLink = await projectReferences(nodes, state, "author", read);
+    expect(publicLink.nodes[0]?.richText).toEqual([
+      { text: "Choose " },
+      { type: "link", url: "https://zhuanlan.zhihu.com/p/123", children: [equation] },
+    ]);
+    expect(publicLink.nodes[0]?.text).toBe("Choose x_1^2");
+    expect(nodes).toEqual(original);
+  });
   it("resolves a cycle in publication order without reading private subtrees or rewriting the source", async () => {
     const state: ArticleState = { receipts: [] };
     const a = body("b", "%%Second"),
