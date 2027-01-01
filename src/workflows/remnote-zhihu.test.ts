@@ -546,6 +546,42 @@ describe("RemNote to Zhihu publishing", () => {
     expect(f.creations()).toBe(2);
     expect(f.posts()).toBe(0);
   });
+  it("retries a single source while preserving unrelated review records", async () => {
+    const f = reviewFixture();
+    await auditArticles(f.audit);
+    const unrelated = structuredClone(f.state.reviews?.find((r) => r.sourceRemId === "two"));
+    (f.nodes.get("child") as RemNode).title = "Changed source body";
+    expect(await auditArticles({ ...f.audit, sourceRemId: "one" })).toMatchObject({
+      reviewed: 1,
+      approved: 1,
+      published: 0,
+    });
+    expect(f.creations()).toBe(2);
+    expect(f.state.reviews?.find((r) => r.sourceRemId === "two")).toEqual(unrelated);
+    expect(f.posts()).toBe(0);
+  });
+  it("recovers a known incomplete script draft only after exact legacy readback", async () => {
+    const f = reviewFixture();
+    await auditArticles({ ...f.audit, sourceRemId: "one" });
+    const draft = f.state.drafts?.find((d) => d.source.remId === "one");
+    if (!draft?.draftId) throw Error("missing test draft");
+    const cloud = await f.publisher.readDraft?.(draft.draftId);
+    if (!cloud) throw Error("missing test cloud");
+    draft.status = "creating";
+    draft.cloudBefore = { ...cloud, text: "", title: "" };
+    draft.html = "<p>Text<sup>2</sup></p>";
+    draft.text = "Text2";
+    f.publisher.matchesLegacyScriptDraft = async () => false;
+    await expect(saveReviewDraft({ ...f.audit, sourceRemId: "one" })).rejects.toThrow(
+      "author edits",
+    );
+    f.publisher.matchesLegacyScriptDraft = async (html, actual) =>
+      html === draft.html && actual.text === cloud.text;
+    const result = await saveReviewDraft({ ...f.audit, sourceRemId: "one" });
+    expect(result.id).toBe(cloud.id);
+    expect(f.creations()).toBe(1);
+    expect(f.posts()).toBe(0);
+  });
   it("rereads the changed source and overwrites its existing verified cloud draft", async () => {
     const f = reviewFixture();
     await auditArticles(f.audit);

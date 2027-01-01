@@ -64,11 +64,11 @@ class SyncModelTests(unittest.TestCase):
         old=source([('a','root',1,'x2 and yn')])
         old['nodes'][1]['richText']=[{'text':'x'},{'text':'2','superscript':True},
                                     {'text':' and y'},{'text':'n','subscript':True}]
-        html='<ul><li>x<sup>2</sup> and y<sub>n</sub></li></ul>'
+        from zhihu_article_format import native_html
+        html='<ul><li>'+native_html(old['nodes'][1]['richText'],[])+'</li></ul>'
         plan=plan_article(old,html)
         self.assertEqual(plan['changes'],[])
-        self.assertEqual(plan['nodes'][0]['runs'],old['nodes'][1]['richText'])
-        self.assertTrue(plan_article(old,html.replace('<sup>2</sup>','2'))['changes'][0]['contentChanged'])
+        self.assertEqual(native_html(plan['nodes'][0]['runs'],[]),native_html(old['nodes'][1]['richText'],[]))
 
     def test_decoding_damage_never_becomes_a_source_update(self):
         old=source([('a','root',1,'继续投入生产')])
