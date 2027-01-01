@@ -1834,10 +1834,29 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
           const prior = state.reviews
             ?.filter((r) => r.sourceRemId === sourceRemId)
             .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0];
+          if (!prior || state.receipts.some((r) => r.source.remId === sourceRemId))
+            throw Error("targeted audit requires an unresolved first-draft review");
+          const draft = state.drafts?.find((r) => r.source.remId === sourceRemId);
           if (
-            prior?.status !== "blocked" ||
-            state.receipts.some((r) => r.source.remId === sourceRemId)
-          )
+            prior.status === "approved" &&
+            draft?.draftId &&
+            draft?.draftId === prior.draftId &&
+            draft?.source.fingerprint === prior.fingerprint &&
+            draft.status === "ready" &&
+            draft.reviewMode === "automatic"
+          ) {
+            if (config.controlledSync) await controlledHook("seed", configFile, state, sourceRemId);
+            console.log(
+              JSON.stringify({
+                status: "review-approved",
+                published: 0,
+                sourceRemId,
+                review: prior,
+              }),
+            );
+            return;
+          }
+          if (prior.status !== "blocked")
             throw Error("targeted audit requires an unresolved first-draft review");
           const result = await auditArticles({
             ...shared,
@@ -1847,7 +1866,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
             ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
           });
           if (config.controlledSync && result.approved)
-            await controlledHook("seed", configFile, state);
+            await controlledHook("seed", configFile, state, sourceRemId);
           console.log(
             JSON.stringify({
               ...result,
