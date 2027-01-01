@@ -303,7 +303,7 @@ export async function auditControlled(o){
     if(projectionPolicyVersion)base.projectionPolicyVersion=projectionPolicyVersion;
     o.saveSync();report(item.id,title,'unchanged');continue;
    }
-   if(item.published&&policyPrepared&&(remote.title_image||remote.comment_permission&&remote.comment_permission!=='all'||remote.creation_statement))throw Error('sync_public_settings_require_review');
+   if(item.published&&policyPrepared&&(remote.title_image&&!remote.managedIllustration||remote.comment_permission&&remote.comment_permission!=='all'||remote.creation_statement))throw Error('sync_public_settings_require_review');
    validateArticle(source,bodyPrepared,{receipts:state.receipts.filter(r=>r.source.remId!==source.remId)});
    const fresh=linksOnly?source:await snapshotArticle(reader,source.remId,Boolean(source.tagTrigger),cfg.aiGeneratedTagRemId,true,source.nestedParentRemId?isPublicationDraft(source):undefined);
    assert(fresh.fingerprint===source.fingerprint&&fresh.parentRemId===source.parentRemId,'sync_source_changed_during_review');
@@ -483,7 +483,7 @@ export async function publishControlled(o){
    const preview=await readOnly(()=>publisher.readDraft(revision.previewId));assert(atom(preview,revision.preview),'sync_revision_preview_edited');
    const current=await readOnly(()=>publisher.syncModel('read-article',{id:revision.articleId}));
    if(cfg.articlePropertyTags&&current.copyright_permission!==revision.expectedPublic.copyright_permission)throw Error('sync_revision_copyright_changed_before_update');
-   if(current.title_image||current.comment_permission&&current.comment_permission!=='all'||current.creation_statement)throw Error('sync_public_settings_require_review');
+   if(current.title_image&&!current.managedIllustration||current.comment_permission&&current.comment_permission!=='all'||current.creation_statement)throw Error('sync_public_settings_require_review');
    await publisher.syncModel('assert-published',{before:revision.expectedPublic,article:current});
    const primary=primaryColumn(revision),expected=acceptedColumns(revision.expectedPublic);
    assert(same(acceptedColumns(current),expected)&&(expected.length ? expected.includes(primary) : !primary),'sync_revision_column_membership_changed');
