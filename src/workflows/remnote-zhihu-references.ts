@@ -197,7 +197,9 @@ export async function projectReferences(
           (r) =>
             r.text ??
             r.referenceStatus ??
-            (Array.isArray(r.children) ? r.children.map((c) => c.text).join("") : (r.tex ?? "")),
+            (Array.isArray(r.children)
+              ? r.children.map((c) => c.text ?? c.tex ?? "").join("")
+              : (r.tex ?? "")),
         )
         .join("");
     if (node.nestedDocumentRef) {
@@ -217,19 +219,20 @@ export async function projectReferences(
     for (const run of node.richText ?? [{ text: refs.length ? node.title : node.text }]) {
       if ("remLinkTargetId" in run) {
         const { remLinkTargetId: id, ...display } = run;
+        const alias = display.type === "math" ? display.tex : display.text;
         if (
           typeof id !== "string" ||
           !/^[\w-]+$/u.test(id) ||
-          typeof display.text !== "string" ||
-          internal.test(display.text) ||
-          /\[\[|\]\]/u.test(display.text)
+          typeof alias !== "string" ||
+          internal.test(alias) ||
+          (display.type !== "math" && /\[\[|\]\]/u.test(alias))
         )
           throw Error("reference_unresolved");
         // Preserve the authored alias. Title references and aliases share one destination.
         if (!inlineLinks.has(id)) {
           const value =
             publication || receipts.some((receipt) => receipt.source.remId === id)
-              ? await target(id, display.text, true)
+              ? await target(id, alias, true)
               : undefined;
           inlineLinks.set(id, value?.url ?? null);
         }
