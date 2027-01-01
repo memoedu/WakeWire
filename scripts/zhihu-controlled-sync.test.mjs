@@ -516,6 +516,21 @@ describe('controlled article sync ownership and recovery',()=>{
   o.state.receipts=[];o.state.drafts=[{...r.prepared,draftId:r.previewId,status:'ready',source:r.source}];d.text='Unchecked edit';
   expect((await seedControlled(o)).seeded).toBe(0);expect(Object.keys(o.sync.drafts)).toHaveLength(0);
  });
+ it('seeds only the exact ready draft and preserves unrelated baselines',async()=>{
+  const o=await fixture();await auditControlled(o);const r=o.sync.revisions['123'],d=o.drafts.get(r.previewId);
+  o.state.drafts=[{...r.prepared,draftId:r.previewId,status:'ready',reviewMode:'automatic',source:r.source}];
+  const other=structuredClone(o.sync.articles);o.sourceRemId=r.source.remId;
+  o.publisher.syncModel=async(action,args)=>{
+   if(action==='read-article'){expect(args.id).toBe(r.previewId);return {id:r.previewId,author:{id:'owner'},state:'draft'};}
+   if(action==='view')return structuredClone(d);
+   throw Error(action);
+  };
+  expect(await seedControlled(o)).toEqual({seeded:1});
+  expect(o.sync.drafts[o.sourceRemId].draftId).toBe(r.previewId);
+  expect(o.sync.articles).toEqual(other);
+  d.text='Author edit';
+  await expect(seedControlled(o)).rejects.toThrow('sync_targeted_seed_readback_mismatch');
+ });
  it('keeps an outstanding source archive separate from a verified public revision',async()=>{
   const o=await fixture();o.state.receipts[0].stage='verified';await auditControlled(o);await publishControlled(o);
   expect(o.calls.update).toBe(1);expect(o.state.receipts[0].stage).toBe('verified');

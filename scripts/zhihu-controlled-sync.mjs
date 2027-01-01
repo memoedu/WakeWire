@@ -511,7 +511,9 @@ export async function publishControlled(o){
 
 export async function seedControlled(o){
  o.sync.articles??={};o.sync.drafts??={};let seeded=0;
- const values=[...o.state.receipts.filter(r=>!r.legacyArchived&&r.articleId&&['verified','archived'].includes(r.stage)).map(r=>({saved:r,id:r.articleId,published:true})),...(o.state.drafts??[]).filter(d=>d.draftId&&d.status==='ready').map(d=>({saved:d,id:d.draftId,published:false}))];
+ const values=[...o.state.receipts.filter(r=>!r.legacyArchived&&r.articleId&&['verified','archived'].includes(r.stage)).map(r=>({saved:r,id:r.articleId,published:true})),...(o.state.drafts??[]).filter(d=>d.draftId&&d.status==='ready').map(d=>({saved:d,id:d.draftId,published:false}))]
+  .filter(item=>!o.sourceRemId||(!item.published&&item.saved.source.remId===o.sourceRemId&&item.saved.reviewMode==='automatic'));
+ if(o.sourceRemId&&values.length!==1)throw Error('sync_targeted_seed_source_missing');
  for(const item of values){
   const key=item.published?item.id:item.saved.source.remId,collection=item.published?o.sync.articles:o.sync.drafts;
   // A normal audit can refresh a draft's links even without a RemNote edit.
@@ -519,12 +521,14 @@ export async function seedControlled(o){
   const existing=collection[key];
   const sameDate=existing?.sourceBaseline?.draftCompletedOn===item.saved.source.draftCompletedOn;
   const sameDeclaration=same(existing?.sourceBaseline?.nodes[0]?.declaration,item.saved.source.nodes[0]?.declaration);
-  if(existing&&(item.published||(sameDate&&sameDeclaration&&existing.referenceVersion===item.saved.referenceVersion&&
+  if(!o.sourceRemId&&existing&&(item.published||(sameDate&&sameDeclaration&&existing.referenceVersion===item.saved.referenceVersion&&
     (!item.saved.referenceVersion||existing.draftId===item.id))))continue;
   const actual=item.published?await o.publisher.verify(item.id):await o.publisher.readDraft(item.id);
-  if(!atom(actual,item.saved))continue;
+  if(o.sourceRemId&&(actual.id!==item.id||actual.authorId!==o.cfg.accountId||actual.state!=='draft'))throw Error('sync_targeted_seed_identity_changed');
+  if(!atom(actual,item.saved)){if(o.sourceRemId)throw Error('sync_targeted_seed_readback_mismatch');continue;}
   const raw=await o.publisher.syncModel('read-article',{id:item.id,draft:!item.published});
-  if(!atom(await o.publisher.syncModel('view',{article:raw}),item.saved))continue;
+  if(o.sourceRemId&&(String(raw.id)!==item.id||raw.author?.id!==o.cfg.accountId||raw.state!=='draft'))throw Error('sync_targeted_seed_identity_changed');
+  if(!atom(await o.publisher.syncModel('view',{article:raw}),item.saved)){if(o.sourceRemId)throw Error('sync_targeted_seed_readback_mismatch');continue;}
   collection[key]={referenceVersion:item.saved.referenceVersion,sourceBaseline:item.saved.source,articleBaseline:raw,publishedSnapshot:item.published?raw:undefined,draftId:item.id,cloudBaseline:actual,seriesLabel:item.saved.seriesLabel};seeded++;
  }
  o.saveSync();return {seeded};
@@ -554,7 +558,7 @@ reader.editableTagContent=cfg.editableTagContent;
  reader.automaticDraftTime=cfg.automaticDraftTime;
  publisher.referenceState=state;
  if(action==='audit')publisher.referenceReader=reader;
- const options={cfg,state,sync,publisher,reader,slot,approval,automaticRevision,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
+ const options={cfg,state,sync,publisher,reader,slot,approval,automaticRevision,sourceRemId:action==='seed'?argument:undefined,promotionsOnly:!cfg.controlledSync,saveState:()=>atomic(stateFile,state),saveSync:()=>atomic(syncFile,sync),
   progress:()=>process.stderr.write('controlled_sync_progress\n'),
   currentSlot:()=>approval?slot:publicationSlot(new Date()),
   bundle:id=>{const dir=path.join(home,'sync-runs',`${Date.now()}-${id}`);fs.mkdirSync(dir,{recursive:true});return dir;},
