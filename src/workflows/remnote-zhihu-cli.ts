@@ -872,10 +872,21 @@ export class ZhihuPublisher implements ArticlePublisher {
   }
   projectionPolicyVersion(): string {
     const hash = createHash("sha256");
-    if (this.config.publishing)
+    if (this.config.publishing) {
       hash
         .update(this.config.publishing.origin)
         .update(fs.readFileSync(this.config.publishing.module));
+      const engine = path.dirname(this.config.publishing.module);
+      for (const name of [
+        "illustration_review.py",
+        "illustration_registry.py",
+        "illustration_native.py",
+        "illustration_release.py",
+      ]) {
+        const file = path.join(engine, name);
+        if (fs.existsSync(file)) hash.update(name).update(fs.readFileSync(file));
+      }
+    }
     hash.update(
       JSON.stringify({
         unified: this.config.unified && {
@@ -976,6 +987,17 @@ export class ZhihuPublisher implements ArticlePublisher {
           snapshotPath: this.config.cookieSnapshot,
           expectedAccountId: this.config.accountId,
           columnId: this.config.columnId,
+          ...(this.config.publishing &&
+          fs.existsSync(
+            path.join(path.dirname(this.config.publishing.module), "illustration_native.py"),
+          )
+            ? {
+                illustrationEngine: path.join(
+                  path.dirname(this.config.publishing.module),
+                  "illustration_native.py",
+                ),
+              }
+            : {}),
           ...args,
         }),
       );

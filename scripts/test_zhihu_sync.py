@@ -1,5 +1,7 @@
 """Conflicts and publication metadata must not become silent source overwrites."""
-import copy,unittest
+import copy,json,subprocess,sys,unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 from zhihu_sync import main
 
@@ -11,6 +13,27 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_configured_illustration_engine_is_used_by_both_entrypoints(self):
+        with TemporaryDirectory() as directory:
+            engine = Path(directory) / 'illustration_native.py'
+            engine.write_text(
+                'def sync_action(request, original, adapter):\n'
+                '    return {"route": "sync", "action": request["action"]}\n'
+                'def client_action(request, original, adapter):\n'
+                '    return {"route": "client", "action": request["action"]}\n',
+                encoding='utf-8')
+            for script, route, action in (
+                ('zhihu_sync.py', 'sync', 'read-article'),
+                ('zhihu-client.py', 'client', 'verify'),
+            ):
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        [sys.executable, '-B', str(Path(__file__).with_name(script))],
+                        input=json.dumps({'action': action, 'illustrationEngine': str(engine)}),
+                        text=True, capture_output=True, check=True)
+                    self.assertEqual(json.loads(result.stdout), {
+                        'ok': True, 'data': {'route': route, 'action': action}})
+
     def test_blog_index_and_article_are_distinct_receipted_links(self):
         from urllib.parse import quote
         from zhihu_sync import adapter

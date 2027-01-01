@@ -577,7 +577,7 @@ def restore_revision_column(client, request, account_id):
     return {'id': article_id}
 
 
-def main(request):
+def _main(request):
     action = request["action"]
     if action == "prepare":
         with ExitStack() as stack:
@@ -663,6 +663,15 @@ def main(request):
         if action == "verify":
             return read_article(client, request["articleId"])
         raise ValueError("unsupported_action")
+
+
+def main(request):
+    engine = request.get('illustrationEngine')
+    if engine:
+        sys.path.insert(0, str(Path(engine).parent))
+        from illustration_native import client_action
+        return client_action(request, _main, sys.modules[__name__])
+    return _main(request)
 
 
 if __name__ == "__main__":
