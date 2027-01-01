@@ -252,6 +252,29 @@ export function writingPalette(config: Config) {
   return palette;
 }
 
+export async function configureArticleWritingLabels(reader: ArticleReader, config: Config) {
+  reader.writingPalette = writingPalette(config);
+  const pendingWritingLabel = pendingFormulas.get(config);
+  if (!config.publishing || !pendingWritingLabel) return;
+  const engine = await import(pathToFileURL(config.publishing.module).href);
+  reader.pendingWritingLabels = async (nodes) => {
+    const root = nodes[0];
+    if (!root) throw Error("missing writing command source root");
+    const children = new Map<string, string[]>();
+    for (const node of nodes.slice(1)) {
+      if (!node.parentRemId) throw Error("missing writing command parent");
+      const siblings = children.get(node.parentRemId) ?? [];
+      siblings.push(node.remId);
+      children.set(node.parentRemId, siblings);
+    }
+    const ids: string[] = await engine.pendingWritingCommands({
+      rootIds: [root.remId],
+      notes: nodes.map((node) => ({ ...node, children: children.get(node.remId) ?? [] })),
+    });
+    return { ids, label: pendingWritingLabel };
+  };
+}
+
 const ArticleRemSchema = z.object({
   remId: z.string().min(1),
   createdAt: z.number().int().positive().optional(),
@@ -1658,27 +1681,7 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
   const remnote = new ArticleRemNoteMcp();
   remnote.declarationTagRemIds = config.declarationTagRemIds;
   remnote.editableTagContent = config.editableTagContent;
-  remnote.writingPalette = writingPalette(config);
-  const pendingWritingLabel = pendingFormulas.get(config);
-  if (config.publishing && pendingWritingLabel) {
-    const engine = await import(pathToFileURL(config.publishing.module).href);
-    remnote.pendingWritingLabels = async (nodes) => {
-      const root = nodes[0];
-      if (!root) throw Error("missing writing command source root");
-      const children = new Map<string, string[]>();
-      for (const node of nodes.slice(1)) {
-        if (!node.parentRemId) throw Error("missing writing command parent");
-        const siblings = children.get(node.parentRemId) ?? [];
-        siblings.push(node.remId);
-        children.set(node.parentRemId, siblings);
-      }
-      const ids: string[] = await engine.pendingWritingCommands({
-        rootIds: [root.remId],
-        notes: nodes.map((node) => ({ ...node, children: children.get(node.remId) ?? [] })),
-      });
-      return { ids, label: pendingWritingLabel };
-    };
-  }
+  await configureArticleWritingLabels(remnote, config);
   remnote.automaticDraftTime = config.automaticDraftTime;
   if (config.unified) {
     remnote.secondary = config.unified.secondary;

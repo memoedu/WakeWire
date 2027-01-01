@@ -565,7 +565,7 @@ export async function seedControlled(o){
 }
 
 async function main(){
- const {ArticleRemNoteMcp,ZhihuPublisher,writingPalette}=await import('../dist/workflows/remnote-zhihu-cli.js');
+ const {ArticleRemNoteMcp,ZhihuPublisher,configureArticleWritingLabels}=await import('../dist/workflows/remnote-zhihu-cli.js');
  const {publicationSlot}=await import('../dist/workflows/remnote-zhihu.js');
  const [action,configFile,parentPid,argument]=process.argv.slice(2);assert(['audit','recover-draft','publish','seed','publish-revision','publish-auto-revision'].includes(action)&&path.isAbsolute(configFile));
  const home=path.dirname(configFile),read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
@@ -584,7 +584,7 @@ async function main(){
  if(cfg.retired||cfg.unified&&(!cfg.unified.articlesEnabled||action==='publish'))throw Error('sync_disabled');
  reader.secondary=cfg.unified?.secondary;
  reader.sharedPublishedTagRemId=cfg.unified?.sharedPublishedTagRemId;
- reader.writingPalette=writingPalette(cfg);
+ await configureArticleWritingLabels(reader,cfg);
 reader.declarationTagRemIds=cfg.declarationTagRemIds;
 reader.editableTagContent=cfg.editableTagContent;
  reader.automaticDraftTime=cfg.automaticDraftTime;
