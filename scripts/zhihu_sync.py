@@ -111,6 +111,16 @@ def main(request):
     if action=='view':
         article=request['article'];html=article.get('content','')
         return {'id':str(article['id']),'authorId':article.get('author',{}).get('id'),'title':article['title'],'text':normalize(html),'format':format_structure(html),'tableOfContents':adapter.catalog_setting(article),'state':article.get('state')}
+    if action=='legacy-script-draft':
+        # Predict the one known editor sanitization of the previous prepared HTML.
+        # All remaining text, layout, link targets and directory state must match.
+        html=request['html']
+        cleaned,count=re.subn(r'<(sup|sub)>.*?</\1>', '', html, flags=re.S)
+        if not count:
+            return {'matched':False}
+        cloud=request['cloud']
+        return {'matched':cloud['text']==normalize(cleaned) and cloud['format']==format_structure(cleaned)
+                and cloud['tableOfContents']==adapter.has_catalog_headings(html)}
     if action=='assert-published':
         before,article=request['before'],request['article']
         if not article or before['title']!=article['title'] or normalize(before['content'])!=normalize(article['content']) or format_structure(before['content'])!=format_structure(article['content']) or adapter.catalog_setting(before)!=adapter.catalog_setting(article):

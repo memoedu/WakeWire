@@ -39,7 +39,7 @@ export function reviewIssue(error: unknown): string {
     [/equation|latex|math/iu, "公式数据或 LaTeX 保真核验失败，已暂停该篇发布。"],
     [/link_unsupported|reference_/u, "超链接或内部引用未能完整转换，请核对原稿。"],
     [/native_element_unsupported/u, "正文包含尚不支持的原生富文本元素，请核对该篇格式。"],
-    [/readback mismatch/u, "知乎草稿保存后的正文或格式与原稿不一致，已停止发布。"],
+    [/readback[ _]mismatch/u, "知乎草稿保存后的正文或格式与原稿不一致，已停止发布。"],
     [/duplicate/u, "内容与已发布文章重复。"],
     [/title/u, "文章标题为空、换行或超过字数限制。"],
     [/body|character/u, "正文为空或超出知乎字数限制。"],
@@ -65,6 +65,7 @@ export async function auditArticles(options: {
   seriesStartDate?: string;
   publishedTagRemId?: string;
   aiGeneratedTagRemId?: string;
+  sourceRemId?: string;
 }): Promise<{
   status: string;
   reviewed: number;
@@ -81,13 +82,19 @@ export async function auditArticles(options: {
     options.aiGeneratedTagRemId,
     state,
   );
-  delete state.reviewFailure;
+  if (!options.sourceRemId) delete state.reviewFailure;
   const completed = new Set(state.receipts.map((r) => r.source.remId));
   state.reviews ??= [];
-  const sources = scan.sources.filter((s) => !completed.has(s.remId));
-  const selected = new Set([...sources.map((s) => s.remId), ...scan.blocked]);
+  const relevant = (id: string) => !options.sourceRemId || id === options.sourceRemId;
+  const sources = scan.sources.filter((s) => relevant(s.remId) && !completed.has(s.remId));
+  const blockedSources = scan.blocked.filter(relevant);
+  const selected = new Set([...sources.map((s) => s.remId), ...blockedSources]);
   for (const old of state.reviews)
-    if (!selected.has(old.sourceRemId) && ["blocked", "approved"].includes(old.status))
+    if (
+      relevant(old.sourceRemId) &&
+      !selected.has(old.sourceRemId) &&
+      ["blocked", "approved"].includes(old.status)
+    )
       old.status = "withdrawn";
   const record = (review: ArticleReview) => {
     const existing = state.reviews?.find(
@@ -182,16 +189,16 @@ export async function auditArticles(options: {
     }
     record(review);
   }
-  state.columnIssues = [];
-  for (const sourceRemId of scan.blocked) {
+  if (!options.sourceRemId) state.columnIssues = [];
+  for (const sourceRemId of blockedSources) {
     let title = "来源结构待核对";
     try {
       title = (await options.remnote.read(sourceRemId)).title.replace(/^%/u, "").trim() || title;
     } catch {
       /* Keep the source untouched if metadata cannot be read. */
     }
-    if (options.remnote.unmatchedColumnDocuments?.includes(sourceRemId))
-      state.columnIssues.push({
+    if (!options.sourceRemId && options.remnote.unmatchedColumnDocuments?.includes(sourceRemId))
+      state.columnIssues?.push({
         title,
         reason:
           state.columnCreations?.[sourceRemId]?.status === "submitting"
@@ -211,11 +218,11 @@ export async function auditArticles(options: {
       ],
     });
   }
-  const blocked = sources.length - approved + scan.blocked.length;
+  const blocked = sources.length - approved + blockedSources.length;
   options.save();
   return {
     status: blocked ? "blocked" : approved ? "review-approved" : "empty",
-    reviewed: sources.length + scan.blocked.length,
+    reviewed: sources.length + blockedSources.length,
     approved,
     blocked,
     published: 0,

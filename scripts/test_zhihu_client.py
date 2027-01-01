@@ -413,15 +413,16 @@ class AdapterTests(unittest.TestCase):
                                {"text": " and "}, {"text": "x"}, {"text": "j", "subscript": True}]}]
         nodes.append({"text": "Additional example prose for the mathematical indices.", "depth": 1})
         result = adapter.prepare(nodes)
-        self.assertIn("A<sup><strong>2</strong></sup> and x<sub>j</sub>", result["html"])
-        for tag in ("sup", "sub"):
-            without = result["html"].replace("<" + tag + ">", "").replace("</" + tag + ">", "")
-            self.assertEqual(adapter.normalize(without), result["text"])
-            self.assertNotEqual(adapter.format_structure(without), result["format"])
+        self.assertIn(r'alt="{}^{\text{\textbf{2}}}"', result["html"])
+        self.assertIn(r'alt="{}_{\text{j}}"', result["html"])
+        self.assertNotIn("<sup>", result["html"])
+        self.assertNotIn("<sub>", result["html"])
+        self.assertEqual(sum(row[0] == "math" for row in json.loads(result["format"])["styles"]), 2)
         link = adapter.prepare([nodes[0], nodes[-1], {"text": "x1", "depth": 1, "richText": [
             {"type": "link", "url": "https://example.org/ref", "children": [
                 {"text": "x"}, {"text": "1", "subscript": True}]}]}])
-        self.assertIn('<a href="https://example.org/ref">x<sub>1</sub></a>', link["html"])
+        self.assertIn('<a href="https://example.org/ref">x<img eeimg="1"', link["html"])
+        self.assertIn(r'alt="{}_{\text{1}}"', link["html"])
         self.assertNotIn('data-draft-type="link-card"', link["html"])
 
     def test_explicitly_underlined_link_does_not_lose_its_mark_in_a_card_title(self):

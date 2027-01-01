@@ -11,6 +11,16 @@ def fixture():
     return source,article
 
 class SyncHelperTests(unittest.TestCase):
+    def test_legacy_script_draft_matches_only_complete_sanitized_projection(self):
+        from zhihu_sync import adapter
+        old='<p>Text x<sup>2</sup> <a href="https://example.com/a#片段">source</a></p>'
+        cloud='<p>Text x <a href="https://example.com/a#%E7%89%87%E6%AE%B5">source</a></p>'
+        actual={'text':adapter.normalize(cloud),'format':adapter.format_structure(cloud),'tableOfContents':False}
+        self.assertTrue(main({'action':'legacy-script-draft','html':old,'cloud':actual})['matched'])
+        self.assertFalse(main({'action':'legacy-script-draft','html':old,'cloud':{**actual,'text':'Author edit'}})['matched'])
+        changed=cloud.replace('https://example.com/a','https://example.com/b')
+        self.assertFalse(main({'action':'legacy-script-draft','html':old,'cloud':{**actual,'format':adapter.format_structure(changed)}})['matched'])
+
     def test_blog_index_and_article_are_distinct_receipted_links(self):
         from urllib.parse import quote
         from zhihu_sync import adapter

@@ -1206,6 +1206,11 @@ export class ZhihuPublisher implements ArticlePublisher {
   readDraft(articleId: string): Promise<CloudDraft> {
     return this.call("read-draft", { articleId });
   }
+  async matchesLegacyScriptDraft(html: string, cloud: CloudDraft): Promise<boolean> {
+    return z
+      .object({ matched: z.boolean() })
+      .parse(await this.syncModel("legacy-script-draft", { html, cloud })).matched;
+  }
   writeDraft(
     articleId: string,
     title: string,
@@ -1665,7 +1670,10 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
       if (config.unified) {
         const discovery = new ZhihuPublisher(config);
         const creation =
-          action === "audit" && config.columnBrowser?.autoCreateTaggedColumns && activeState
+          action === "audit" &&
+          !sourceRemId &&
+          config.columnBrowser?.autoCreateTaggedColumns &&
+          activeState
             ? {
                 state: activeState,
                 save: () => atomicJson(path.join(home, "state.json"), activeState),
@@ -1800,6 +1808,35 @@ async function main(args = process.argv.slice(2), workbenchApproval = false): Pr
         return;
       }
       if (action === "audit") {
+        if (sourceRemId) {
+          const prior = state.reviews
+            ?.filter((r) => r.sourceRemId === sourceRemId)
+            .sort((a, b) => b.checkedAt.localeCompare(a.checkedAt))[0];
+          if (
+            prior?.status !== "blocked" ||
+            state.receipts.some((r) => r.source.remId === sourceRemId)
+          )
+            throw Error("targeted audit requires an unresolved first-draft review");
+          const result = await auditArticles({
+            ...shared,
+            now,
+            slot: prior.slot,
+            sourceRemId,
+            ...(config.seriesStartDate ? { seriesStartDate: config.seriesStartDate } : {}),
+          });
+          if (config.controlledSync && result.approved)
+            await controlledHook("seed", configFile, state);
+          console.log(
+            JSON.stringify({
+              ...result,
+              sourceRemId,
+              review: state.reviews?.find(
+                (r) => r.sourceRemId === sourceRemId && r.slot === prior.slot,
+              ),
+            }),
+          );
+          return;
+        }
         const groupMarked = await expandColumnPublicationMarkers(
           remnote,
           state,
